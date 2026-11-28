@@ -9,3 +9,6 @@ __pycache__/
 /.snakemake/
 
 /data/**
+
+# notebooks
+.ipynb_checkpoints/

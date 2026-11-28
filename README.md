@@ -1,30 +1,22 @@
-Key Paper, by Mastrogiuseppe and Ostojic [Link](https://pubmed.ncbi.nlm.nih.gov/30057201/)
-Provided locally, [docs/ostojic.pdf](docs/ostojic.pdf)
+# Hidden rank
 
-Please maintain [docs/](docs/) as you add content. Even few sentence descriptions are fine.
+Reproduce Figure 3C–E from Mastrogiuseppe & Ostojic (2018), *Linking Connectivity,
+Dynamics, and Computations in Low-Rank Recurrent Neural Networks*.
+The paper is included at [docs/ostojic.pdf](docs/ostojic.pdf).
 
-Feel free to add new top-level packages in src/ or add to existing ones.
+```sh
+uv sync
+uv run jupyter lab notebooks/figure3_cde.ipynb
+```
 
-Key **just recipes**
+The [notebook](notebooks/figure3_cde.ipynb) contains the task construction,
+network model, numerical integration, simulation loop, mean-field solver,
+analysis, plots, and optional artifact export. All code lives in the notebook.
 
-- `just i` to install/setup
-- `just t` to run [tests](tests/)
-- `just typecheck` to run code linter & typecheck (code quality check)
+- Run all cells for the preview (512 neurons, 4 realizations).
+- Set `size, trials = 2500, 20` for the published population and ensemble counts.
+- The final cell saves NPZ and PNG/SVG files under `data/fig3/` (ignored by Git).
+- `just t`: basedpyright and pytest; `just typecheck`: test code type checks.
 
-## Setup
-
-**Setup**: `just i` or `uv sync` (if you don't have just)  
-Run modules: `uv run src/example`
-Run files: `uv run src/example/__main__.py`
-
-This project uses:
-
-1. nix: setup environment, including python itself
-2. uv: this packages python and fetches dependencies instead of pypi
-3. snakemake: this manages data/plots to enforce reproducibility; declarative artifacts
-4. just: this lets you write just scripts which contain convenience commands/scripts
-
-You **do not** need to have any of these to run code. Individual python files can be run directly if necessary.
-`uv` is recommended for _stability_.  
-`snakemake` is recommended for _reproducibility_.
-`nix` is not recommended if you haven't seen it before and may be complicated to setup, but it can be used to install/setup everything for you automatically.
+[Reproduction conventions](docs/figure3.md).
+The optional Nix shell provides uv and just; all Python dependencies are installed by uv.

@@ -1,7 +1,7 @@
 [project]
 name = "hiddenrank"
 version = "0.1.0"
-description = "Add your description here"
+description = "Low-rank recurrent network reproductions"
 readme = "README.md"
 authors = [{ name = "Simon Walker", email = "simon@simonwalker.tech" }]
 requires-python = ">=3.13"
@@ -25,22 +25,18 @@ dependencies = [
   "tqdm>=4.70.1",
 ]
 
-[project.scripts]
-hiddenrank = "example:main"
-
-[build-system]
-requires = ["uv_build>=0.13.0,<0.14.0"]
-build-backend = "uv_build"
-
-[tool.uv.build-backend]
-module-name = "example"
-
 [dependency-groups]
-dev = ["basedpyright>=1.40.2"]
+dev = [
+  "basedpyright>=1.40.2",
+  "ipykernel>=7",
+  "jupyterlab>=4",
+  "nbclient>=0.10",
+  "nbformat>=5.10",
+  "testbook>=0.4.2",
+]
 
 [tool.basedpyright]
 typeCheckingMode = "basic"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]

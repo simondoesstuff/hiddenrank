@@ -3,12 +3,12 @@ set dotenv-load := true
 
 alias i := install
 install:
-	uv sync
+	env -u PYTHONPATH uv sync
 
 alias t := test
 test *args:
 	just typecheck && echo ''
-	uv run pytest {{args}}
+	env -u PYTHONPATH uv run pytest {{args}}
 
-typecheck path='src':
-	uv run basedpyright {{path}}
+typecheck path='tests':
+	env -u PYTHONPATH uv run basedpyright {{path}}
