@@ -19,4 +19,23 @@ analysis, plots, and optional artifact export. All code lives in the notebook.
 - `just t`: basedpyright and pytest; `just typecheck`: test code type checks.
 
 [Reproduction conventions](docs/figure3.md).
-The optional Nix shell provides uv and just; all Python dependencies are installed by uv.
+The optional Nix shell provides uv, just, and Snakemake. Install Python dependencies with uv.
+
+## Trained recurrent networks
+
+Run from the repository root with Snakemake on `PATH` (`nix develop` provides it).
+
+```sh
+uv sync
+snakemake --cores 2                       # smoke test
+snakemake --cores 2 --config preset=pilot  # both tasks, three widths, three seeds
+```
+
+[Experiment design and metrics](docs/emergence.md). [Presets](config/emergence.yaml).
+Each run produces model checkpoints, perturbation CSVs, logs, and a rank-scaling
+summary and plot under `data/emergence/<run>/`.
+
+Use `--config preset=pilot run=high-gain init_gain=1.2` to give a new training
+configuration its own output directory. Checkpoints are write-protected. To
+intentionally regenerate one in place, first make its `model.npz` writable with
+`chmod u+w`.

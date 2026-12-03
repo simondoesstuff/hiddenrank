@@ -1,0 +1,30 @@
+preset: smoke
+
+tasks: [flipflop, inner_product]
+k: 2
+steps: {flipflop: 8, inner_product: 12}
+alpha: 0.5
+init_gain: 0.8
+learning_rate: 0.004
+
+presets:
+  smoke:
+    widths: [16]
+    seeds: [0]
+    updates: {flipflop: 10, inner_product: 10}
+    batch_size: 16
+    validation_size: 128
+    samples: 16
+    repeats: 1
+    ranks: [2, 4, 8]
+    noise: [0, 0.5]
+  pilot:
+    widths: [32, 64, 128]
+    seeds: [0, 1, 2]
+    updates: {flipflop: 3500, inner_product: 1500}
+    batch_size: 64
+    validation_size: 1024
+    samples: 128
+    repeats: 3
+    ranks: [1, 2, 4, 8, 16, 32, 64]
+    noise: [0, 0.125, 0.25, 0.5, 1]

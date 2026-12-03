@@ -8,7 +8,7 @@ install:
 alias t := test
 test *args:
 	just typecheck && echo ''
-	env -u PYTHONPATH uv run pytest {{args}}
+	env -u PYTHONPATH uv run python -m pytest {{args}}
 
 typecheck path='tests':
 	env -u PYTHONPATH uv run basedpyright {{path}}
