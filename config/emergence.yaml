@@ -10,6 +10,7 @@ learning_rate: 0.004
 presets:
   smoke:
     widths: [16]
+    depths: [1, 3]
     seeds: [0]
     updates: {flipflop: 10, inner_product: 10}
     batch_size: 16
@@ -28,3 +29,14 @@ presets:
     repeats: 3
     ranks: [1, 2, 4, 8, 16, 32, 64]
     noise: [0, 0.125, 0.25, 0.5, 1]
+  depth:
+    widths: [64]
+    depths: [1, 2, 4]
+    seeds: [0, 1, 2]
+    updates: {flipflop: 3500, inner_product: 1500}
+    batch_size: 64
+    validation_size: 1024
+    samples: 128
+    repeats: 2
+    ranks: [1, 2, 4, 8, 16, 32]
+    noise: [0, 0.5]

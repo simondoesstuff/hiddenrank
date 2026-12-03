@@ -3,6 +3,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from experiments.tasks import sample_batch
 from experiments.train import LeakyRNN, TrainConfig, load_checkpoint, save_checkpoint, train
@@ -61,8 +62,32 @@ def test_leaky_rnn_uses_euler_drift_and_terminal_readout():
     )
 
 
-def test_checkpoint_round_trips_trained_and_initial_weights(tmp_path: Path):
-    config = TrainConfig("inner_product", 4, steps=4, updates=1, batch_size=8, validation_size=16)
+def test_stacked_rnn_passes_updated_rates_upward_at_each_step():
+    model = LeakyRNN(2, 4, 1, alpha=0.5, key=jax.random.key(0), depth=3)
+    inputs = jnp.ones((3, 2, 2))
+    states = model.trajectory(inputs)
+    assert states.shape == (3, 3, 3, 4)
+
+    drive = inputs[:, 1] @ model.input_weights.T
+    for layer in range(model.depth):
+        prior = states[:, 1, layer]
+        expected = prior + model.alpha * (
+            jnp.tanh(prior) @ model.recurrent[layer].T + drive + model.bias[layer] - prior
+        )
+        np.testing.assert_allclose(states[:, 2, layer], expected, atol=1e-7)
+        if layer < model.depth - 1:
+            drive = jnp.tanh(expected) @ model.interlayer[layer].T
+    np.testing.assert_allclose(
+        model(inputs), jnp.tanh(states[:, -1, -1]) @ model.readout.T + model.readout_bias,
+        atol=1e-7,
+    )
+
+
+@pytest.mark.parametrize("depth", [1, 3])
+def test_checkpoint_round_trips_trained_and_initial_weights(tmp_path: Path, depth: int):
+    config = TrainConfig(
+        "inner_product", 4, steps=4, updates=1, batch_size=8, validation_size=16, depth=depth,
+    )
     model, initial, metadata = train(config)
     checkpoint = tmp_path / "model.npz"
     save_checkpoint(checkpoint, model, initial, metadata)
@@ -74,3 +99,5 @@ def test_checkpoint_round_trips_trained_and_initial_weights(tmp_path: Path):
     inputs, _ = sample_batch(jax.random.key(0), "inner_product", 8, 4, 2)
     np.testing.assert_array_equal(loaded_model(inputs), model(inputs))
     np.testing.assert_array_equal(loaded_initial(inputs), initial(inputs))
+    if depth > 1:
+        assert not np.array_equal(loaded_model.interlayer, loaded_initial.interlayer)

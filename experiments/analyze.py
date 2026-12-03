@@ -10,6 +10,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from einx import dot  # pyright: ignore[reportPrivateImportUsage]
 
 from experiments.decompose import pca_basis, sensitivity_basis, svd_basis
 from experiments.tasks import Task, sample_batch
@@ -39,29 +40,46 @@ def stochastic_rollout(
 ) -> tuple[jax.Array, jax.Array]:
     """Return final outputs and post-update states for a perturbed rollout."""
     batch, steps, _ = inputs.shape
-    width = recurrent.shape[0]
-    initial = jnp.zeros((batch, width), dtype=inputs.dtype)
+    width = recurrent.shape[-1]
+    depth = model.depth
+    initial = model.initial_state(inputs)
+    projectors = tail_projector.reshape(depth, width, width)
+    scales = coefficient_sd.reshape(depth)
+
+    def layer_keys(key: jax.Array) -> jax.Array:
+        return key[None] if depth == 1 else jax.random.split(key, depth)
+
     if cadence == "sequence":
         matrix_key, scale_key = jax.random.split(key)
-        coefficients = jax.random.normal(matrix_key, (batch, width, width))
-        coefficients *= draw_scale(scale_key, batch, distribution)[:, None, None]
+        coefficients = jax.vmap(
+            lambda k: jax.random.normal(k, (batch, width, width))
+        )(layer_keys(matrix_key))
+        sequence_scales = jax.vmap(lambda k: draw_scale(k, batch, distribution))(
+            layer_keys(scale_key)
+        )
+        coefficients *= sequence_scales[..., None, None]
 
     def advance(
         state: jax.Array, step: tuple[jax.Array, jax.Array]
     ) -> tuple[jax.Array, jax.Array]:
         inputs_t, key_t = step
-        rates = jnp.tanh(state)
+        rates = jnp.tanh(state).reshape(batch, depth, width)
         if cadence == "sequence":
-            drive = (coefficients @ rates[..., None])[..., 0]
+            drive = dot("l b n h, b l h -> b l n", coefficients, rates)
         else:
             vector_key, scale_key = jax.random.split(key_t)
             # An independent standard Gaussian matrix acting on a fixed
             # rate vector has this exact conditional distribution.
-            drive = jax.random.normal(vector_key, (batch, width))
+            drive = jax.vmap(lambda k: jax.random.normal(k, (batch, width)))(
+                layer_keys(vector_key)
+            ).swapaxes(0, 1)
             drive *= jnp.linalg.norm(rates, axis=-1, keepdims=True)
-            drive *= draw_scale(scale_key, batch, distribution)[:, None]
-        noise = coefficient_sd * (drive @ tail_projector.T)
-        next_state = model.step(state, inputs_t, recurrent, noise)
+            step_scales = jax.vmap(lambda k: draw_scale(k, batch, distribution))(
+                layer_keys(scale_key)
+            ).T
+            drive *= step_scales[..., None]
+        noise = scales[:, None] * dot("b l h, l n h -> b l n", drive, projectors)
+        next_state = model.step(state, inputs_t, recurrent, noise.reshape(state.shape))
         return next_state, next_state
 
     final, states = jax.lax.scan(
@@ -74,7 +92,7 @@ def stochastic_rollout(
 def deterministic_rollout(
     model: LeakyRNN, inputs: jax.Array, recurrent: jax.Array, substeps: int = 1
 ) -> tuple[jax.Array, jax.Array]:
-    initial = jnp.zeros((inputs.shape[0], recurrent.shape[0]), dtype=inputs.dtype)
+    initial = model.initial_state(inputs)
 
     def advance(state: jax.Array, inputs_t: jax.Array) -> tuple[jax.Array, jax.Array]:
         def substep(_, current):
@@ -127,49 +145,53 @@ def analyze(
 ) -> None:
     model, initial, metadata = load_checkpoint(checkpoint)
     task: Task = metadata["task"]
-    width = int(metadata["width"])
-    trained = np.asarray(model.recurrent)
-    key_calibration = jax.random.key(38010)
-    key_test = jax.random.key(38011)
-    key_noise = jax.random.key(38012)
-    steps = int(metadata["steps"])
-    k = int(metadata["k"])
-    cal_x, _ = sample_batch(key_calibration, task, samples, steps, k)
-    test_x, test_y = sample_batch(key_test, task, samples, steps, k)
+    depth, width = model.depth, int(metadata["width"])
+    matrix_shape = (depth, width, width)
+    trained = np.asarray(model.recurrent).reshape(matrix_shape)
+    initial_weights = np.asarray(initial.recurrent).reshape(matrix_shape)
+    steps, k = int(metadata["steps"]), int(metadata["k"])
+    cal_x, _ = sample_batch(jax.random.key(38010), task, samples, steps, k)
+    test_x, test_y = sample_batch(jax.random.key(38011), task, samples, steps, k)
     cal_y, cal_states = deterministic_rollout(model, cal_x, model.recurrent)
-    test_baseline_y, test_baseline_states = deterministic_rollout(
-        model, test_x, model.recurrent
-    )
+    baseline = deterministic_rollout(model, test_x, model.recurrent)
+    reference_outputs, reference_states = (np.asarray(array) for array in baseline)
     targets = np.asarray(test_y)
-    reference_states = np.asarray(test_baseline_states)
-    reference_outputs = np.asarray(test_baseline_y)
 
-    def score(recurrent: np.ndarray) -> float:
-        outputs, _ = deterministic_rollout(model, cal_x, jnp.asarray(recurrent))
-        return -float(jnp.mean(jnp.square(outputs - cal_y)))
+    def activity_rank(states: np.ndarray) -> int:
+        centered = states - states.mean(axis=0)
+        energy = np.linalg.svd(centered, compute_uv=False) ** 2
+        total = energy.sum()
+        return int(np.searchsorted(np.cumsum(energy), 0.95 * total) + 1) if total else 0
 
-    state_samples = np.asarray(cal_states).reshape(-1, width)
-    state_samples = state_samples - state_samples.mean(axis=0)
-    energy = np.linalg.svd(state_samples, compute_uv=False) ** 2
-    rank_95 = int(np.searchsorted(np.cumsum(energy), 0.95 * energy.sum()) + 1)
-    rank_95 = rank_95 if energy.sum() else 0
+    state_samples = np.asarray(cal_states).reshape(-1, depth, width)
+    cal_states = cal_states.reshape(samples, steps, depth, width)
     pre_step_states = jnp.concatenate(
         (jnp.zeros_like(cal_states[:, :1]), cal_states[:, :-1]), axis=1
     )
-    cal_rates = np.asarray(jnp.tanh(pre_step_states)).reshape(-1, width)
+    cal_rates = np.asarray(jnp.tanh(pre_step_states))
     rows: list[dict[str, str | int | float]] = []
     common = {
         "task": task,
+        "depth": depth,
         "width": width,
         "seed": int(metadata["seed"]),
         "init_gain": float(metadata["init_gain"]),
-        "activity_rank_95": rank_95,
-        "training_change_rms_gain": float(
-            np.linalg.norm(trained - np.asarray(initial.recurrent)) / np.sqrt(width)
-        ),
         "samples": samples,
-        "trained_rms_gain": float(np.linalg.norm(trained) / np.sqrt(width)),
     }
+    scopes = {"all": tuple(range(depth))}
+    if depth > 1:
+        scopes.update({str(layer + 1): (layer,) for layer in range(depth)})
+    scope_stats = {}
+    for scope, layers in scopes.items():
+        matrices = trained[list(layers)]
+        normalization = np.sqrt(width * len(layers))
+        scope_stats[scope] = {
+            "activity_rank_95": activity_rank(state_samples[:, layers].reshape(len(state_samples), -1)),
+            "training_change_rms_gain": float(
+                np.linalg.norm(matrices - initial_weights[list(layers)]) / normalization
+            ),
+            "trained_rms_gain": float(np.linalg.norm(matrices) / normalization),
+        }
 
     def measure(
         rollout: tuple[jax.Array, jax.Array],
@@ -177,6 +199,7 @@ def analyze(
         rank: int,
         intervention: str,
         residual_gain: float,
+        scope: str = "all",
         cadence: str = "none",
         distribution: str = "none",
         scale: float = 0,
@@ -184,9 +207,14 @@ def analyze(
         substeps: int = 1,
     ) -> None:
         outputs, states = (np.asarray(array) for array in rollout)
+        layers = scopes[scope]
+        observed = states.reshape(samples, steps, depth, width)[:, :, layers]
+        reference = reference_states.reshape(samples, steps, depth, width)[:, :, layers]
         rows.append(
             {
                 **common,
+                **scope_stats[scope],
+                "layer": scope,
                 "method": method,
                 "rank": rank,
                 "intervention": intervention,
@@ -197,55 +225,75 @@ def analyze(
                 "euler_substeps": substeps,
                 "residual_rms_gain": residual_gain,
                 "noise_rms_gain": residual_gain * scale,
+                "layer_state_relative_rmse": float(
+                    np.linalg.norm(observed - reference) / max(np.linalg.norm(reference), 1e-12)
+                ),
                 **evaluate(task, outputs, targets, states, reference_states, reference_outputs),
             }
         )
 
-    measure((test_baseline_y, test_baseline_states), "dense", width, "baseline", 0)
+    measure(baseline, "dense", width, "baseline", 0)
     for substeps in (2, 4, 8):
         refined = deterministic_rollout(model, test_x, model.recurrent, substeps)
         measure(refined, "dense", width, "refine", 0, substeps=substeps)
 
-    bases = {
-        "svd": svd_basis(trained),
-        "pca": pca_basis(trained, cal_rates),
-        "sensitivity": sensitivity_basis(trained, score),
-    }
-    ranks = sorted({0, width, *(rank for rank in ranks if rank <= width)})
-    noise_keys = jax.random.split(key_noise, repeats)
-    for method, basis in bases.items():
-        for rank in ranks:
-            split = basis.split(rank)
-            structured = jnp.asarray(split.structured)
-            residual_norm = float(np.linalg.norm(split.residual))
-            residual_gain = residual_norm / np.sqrt(width)
-            measure(
-                deterministic_rollout(model, test_x, structured),
-                method, rank, "delete", residual_gain,
+    def layer_bases(layer: int):
+        def score(recurrent: np.ndarray) -> float:
+            candidate = trained.copy()
+            candidate[layer] = recurrent
+            outputs, _ = deterministic_rollout(
+                model, cal_x, jnp.asarray(candidate.reshape(model.recurrent.shape))
             )
-            tail = split.tail_basis
-            if tail.shape[1] == 0:
-                continue
-            projector = jnp.asarray(tail @ tail.T)
-            unit_sd = residual_norm / np.sqrt(width * tail.shape[1])
-            for cadence in ("sequence", "step"):
-                for distribution in ("gaussian", "student_t"):
-                    for repeat, noise_key in enumerate(noise_keys):
-                        for amplitude in amplitudes:
-                            noisy = stochastic_rollout(
-                                model, test_x, model.recurrent, projector,
-                                jnp.asarray(amplitude * unit_sd, dtype=trained.dtype),
+            return -float(jnp.mean(jnp.square(outputs - cal_y)))
+
+        weights = trained[layer]
+        return {
+            "svd": svd_basis(weights),
+            "pca": pca_basis(weights, cal_rates[:, :, layer]),
+            "sensitivity": sensitivity_basis(weights, score),
+        }
+
+    bases = [layer_bases(layer) for layer in range(depth)]
+    ranks = sorted({0, width, *(rank for rank in ranks if rank <= width)})
+    noise_keys = jax.random.split(jax.random.key(38012), repeats)
+    for method in bases[0]:
+        for rank in ranks:
+            splits = [basis[method].split(rank) for basis in bases]
+            for scope, layers in scopes.items():
+                structured = trained.copy()
+                projectors = np.zeros_like(trained)
+                residual_norms = np.zeros(depth, dtype=trained.dtype)
+                for layer in layers:
+                    split = splits[layer]
+                    structured[layer] = split.structured
+                    residual_norms[layer] = np.linalg.norm(split.residual)
+                    projectors[layer] = split.tail_basis @ split.tail_basis.T
+                structured = jnp.asarray(structured.reshape(model.recurrent.shape))
+                residual_gain = float(np.linalg.norm(residual_norms) / np.sqrt(width * len(layers)))
+                measure(
+                    deterministic_rollout(model, test_x, structured),
+                    method, rank, "delete", residual_gain, scope,
+                )
+                if rank == width:
+                    continue
+                projector = jnp.asarray(projectors)
+                unit_sd = jnp.asarray(residual_norms / np.sqrt(width * (width - rank)), dtype=trained.dtype)
+                for cadence in ("sequence", "step"):
+                    for distribution in ("gaussian", "student_t"):
+                        for repeat, noise_key in enumerate(noise_keys):
+                            for amplitude in amplitudes:
+                                noisy = stochastic_rollout(
+                                    model, test_x, model.recurrent, projector, amplitude * unit_sd,
+                                    noise_key, cadence, distribution,
+                                )
+                                measure(noisy, method, rank, "add", residual_gain, scope, cadence,
+                                        distribution, amplitude, repeat)
+                            replacement = stochastic_rollout(
+                                model, test_x, structured, projector, unit_sd,
                                 noise_key, cadence, distribution,
                             )
-                            measure(noisy, method, rank, "add", residual_gain, cadence,
-                                    distribution, amplitude, repeat)
-                        replacement = stochastic_rollout(
-                            model, test_x, structured, projector,
-                            jnp.asarray(unit_sd, dtype=trained.dtype),
-                            noise_key, cadence, distribution,
-                        )
-                        measure(replacement, method, rank, "replace", residual_gain,
-                                cadence, distribution, 1, repeat)
+                            measure(replacement, method, rank, "replace", residual_gain, scope,
+                                    cadence, distribution, 1, repeat)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="") as stream:

@@ -21,10 +21,12 @@ from experiments.tasks import TASKS, Task, output_size, sample_batch
 class LeakyRNN(eqx.Module):
     recurrent: jax.Array
     input_weights: jax.Array
+    interlayer: jax.Array
     bias: jax.Array
     readout: jax.Array
     readout_bias: jax.Array
     alpha: float = eqx.field(static=True)
+    depth: int = eqx.field(static=True)
 
     def __init__(
         self,
@@ -35,16 +37,24 @@ class LeakyRNN(eqx.Module):
         alpha: float,
         key: jax.Array,
         init_gain: float = 0.8,
+        depth: int = 1,
     ):
+        if depth < 1:
+            raise ValueError("Depth must be positive.")
         recurrent_key, input_key, bias_key, readout_key = jax.random.split(key, 4)
-        self.recurrent = jax.random.normal(recurrent_key, (width, width)) * (
+        hidden_shape = (width,) if depth == 1 else (depth, width)
+        self.recurrent = jax.random.normal(recurrent_key, (*hidden_shape, width)) * (
             init_gain / width**0.5
         )
         self.input_weights = jax.random.normal(input_key, (width, k)) / k**0.5
-        self.bias = jax.random.normal(bias_key, (width,)) * 0.1
+        self.interlayer = jax.random.normal(
+            jax.random.fold_in(key, 4), (depth - 1, width, width)
+        ) / width**0.5
+        self.bias = jax.random.normal(bias_key, hidden_shape) * 0.1
         self.readout = jax.random.normal(readout_key, (output_size, width)) / width**0.5
         self.readout_bias = jnp.zeros(output_size, dtype=self.recurrent.dtype)
         self.alpha = alpha
+        self.depth = depth
 
     def step(
         self,
@@ -54,20 +64,41 @@ class LeakyRNN(eqx.Module):
         recurrent_noise: jax.Array | None = None,
     ) -> jax.Array:
         weights = self.recurrent if recurrent is None else recurrent
-        drive = dot("... h, n h -> ... n", jnp.tanh(state), weights)
-        drive += dot("... k, n k -> ... n", inputs, self.input_weights)
+        if self.depth == 1:
+            drive = dot("... h, n h -> ... n", jnp.tanh(state), weights)
+        else:
+            drive = dot("... l h, l n h -> ... l n", jnp.tanh(state), weights)
+        incoming = dot("... k, n k -> ... n", inputs, self.input_weights)
+        if self.depth == 1:
+            drive += incoming
         if recurrent_noise is not None:
             drive += recurrent_noise
-        return state + self.alpha * (drive + self.bias - state)
+        if self.depth == 1:
+            return state + self.alpha * (drive + self.bias - state)
+
+        drive += self.bias
+        layers = []
+        for layer in range(self.depth):
+            previous = state[..., layer, :]
+            current = previous + self.alpha * (drive[..., layer, :] + incoming - previous)
+            layers.append(current)
+            if layer < self.depth - 1:
+                incoming = dot("... h, n h -> ... n", jnp.tanh(current), self.interlayer[layer])
+        return jnp.stack(layers, axis=-2)
+
+    def initial_state(self, inputs: jax.Array) -> jax.Array:
+        return jnp.zeros((inputs.shape[0], *self.bias.shape), dtype=inputs.dtype)
 
     def readout_state(self, state: jax.Array) -> jax.Array:
+        if self.depth > 1:
+            state = state[..., -1, :]
         return dot("... h, o h -> ... o", jnp.tanh(state), self.readout) + self.readout_bias
 
     def __call__(self, inputs: jax.Array) -> jax.Array:
         def advance(state, pulse):
             return self.step(state, pulse), None
 
-        initial_state = jnp.zeros((inputs.shape[0], self.bias.size), dtype=inputs.dtype)
+        initial_state = self.initial_state(inputs)
         final_state, _ = jax.lax.scan(advance, initial_state, jnp.swapaxes(inputs, 0, 1))
         return self.readout_state(final_state)
 
@@ -77,7 +108,7 @@ class LeakyRNN(eqx.Module):
             next_state = self.step(state, pulse)
             return next_state, next_state
 
-        initial_state = jnp.zeros((inputs.shape[0], self.bias.size), dtype=inputs.dtype)
+        initial_state = self.initial_state(inputs)
         _, states = jax.lax.scan(advance, initial_state, jnp.swapaxes(inputs, 0, 1))
         states = jnp.swapaxes(states, 0, 1)
         return jnp.concatenate((initial_state[:, None], states), axis=1)
@@ -122,8 +153,11 @@ class TrainConfig:
     validation_size: int = 1024
     validation_seed: int = 31415
     flip_curriculum: bool = True
+    depth: int = 1
 
     def __post_init__(self):
+        if self.depth < 1:
+            raise ValueError("Depth must be positive.")
         if min(self.width, self.k, self.steps, self.batch_size) < 1:
             raise ValueError("Width, input size, sequence length and batch size must be positive.")
         if self.updates < 1 or self.validation_size < 2:
@@ -143,6 +177,7 @@ def train(config: TrainConfig) -> tuple[LeakyRNN, LeakyRNN, dict[str, Any]]:
         alpha=config.alpha,
         key=model_key,
         init_gain=config.init_gain,
+        depth=config.depth,
     )
     model = initial_model
     optimizer = optax.chain(optax.clip_by_global_norm(1.0), optax.adam(config.learning_rate))
@@ -191,7 +226,7 @@ def train(config: TrainConfig) -> tuple[LeakyRNN, LeakyRNN, dict[str, Any]]:
     return model, initial_model, metadata
 
 
-WEIGHT_FIELDS = ("recurrent", "input_weights", "bias", "readout", "readout_bias")
+WEIGHT_FIELDS = ("recurrent", "input_weights", "bias", "readout", "readout_bias", "interlayer")
 
 
 def save_checkpoint(
@@ -211,6 +246,7 @@ def load_checkpoint(path: str | Path) -> tuple[LeakyRNN, LeakyRNN, dict[str, Any
     with np.load(path, allow_pickle=False) as checkpoint:
         metadata = json.loads(checkpoint["metadata"].item())
         k, width = metadata["k"], metadata["width"]
+        depth = metadata.get("depth", 1)
         template = LeakyRNN(
             k,
             width,
@@ -218,14 +254,18 @@ def load_checkpoint(path: str | Path) -> tuple[LeakyRNN, LeakyRNN, dict[str, Any
             alpha=metadata["alpha"],
             key=jax.random.key(0),
             init_gain=metadata["init_gain"],
+            depth=depth,
         )
         models = [
             eqx.tree_at(
-                lambda model: (
-                    model.recurrent, model.input_weights, model.bias, model.readout, model.readout_bias
-                ),
+                lambda model: tuple(getattr(model, field) for field in WEIGHT_FIELDS),
                 template,
-                tuple(jnp.asarray(checkpoint[f"{prefix}{field}"]) for field in WEIGHT_FIELDS),
+                tuple(
+                    template.interlayer
+                    if field == "interlayer" and depth == 1 and f"{prefix}{field}" not in checkpoint
+                    else jnp.asarray(checkpoint[f"{prefix}{field}"])
+                    for field in WEIGHT_FIELDS
+                ),
             )
             for prefix in ("", "initial_")
         ]
@@ -236,6 +276,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", choices=TASKS, required=True)
     parser.add_argument("--width", type=int, required=True)
+    parser.add_argument("--depth", type=int, default=1)
     parser.add_argument("--output", type=Path, required=True)
     defaults = TrainConfig("flipflop", 32)
     parser.add_argument("--k", type=int, default=defaults.k)

@@ -29,11 +29,13 @@ Run from the repository root with Snakemake on `PATH` (`nix develop` provides it
 uv sync
 snakemake --cores 2                       # smoke test
 snakemake --cores 2 --config preset=pilot  # both tasks, three widths, three seeds
+snakemake --cores 4 --config preset=depth  # depths 1, 2, and 4 at width 64, three seeds
 ```
 
 [Experiment design and metrics](docs/emergence.md). [Presets](config/emergence.yaml).
 Each run produces model checkpoints, perturbation CSVs, logs, and a rank-scaling
-summary and plot under `data/emergence/<run>/`.
+summary and plot under `data/emergence/<run>/`. Depth runs compare isolated
+recurrent-layer interventions with joint interventions at the same rank per layer.
 
 Use `--config preset=pilot run=high-gain init_gain=1.2` to give a new training
 configuration its own output directory. Checkpoints are write-protected. To

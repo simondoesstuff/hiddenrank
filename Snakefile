@@ -10,10 +10,11 @@ if not isinstance(run, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", run) i
     raise ValueError("The run name must contain only letters, digits, hyphens, and underscores")
 
 root = f"data/emergence/{run}"
-case = root + "/{task}/width-{width}/seed-{seed}"
+case = root + "/{task}/depth-{depth}/width-{width}/seed-{seed}"
 results = expand(
     case + "/perturbations.csv",
     task=config["tasks"],
+    depth=settings.get("depths", [1]),
     width=settings["widths"],
     seed=settings["seeds"],
 )
@@ -27,6 +28,7 @@ shell.prefix(
 
 wildcard_constraints:
     task="flipflop|inner_product",
+    depth=r"[1-9]\d*",
     width=r"\d+",
     seed=r"\d+",
 
@@ -56,7 +58,8 @@ rule train:
         validation_size=settings["validation_size"],
     shell:
         "uv run --no-sync --no-cache python -m experiments.train "
-        "--task {wildcards.task:q} --width {wildcards.width} --seed {wildcards.seed} "
+        "--task {wildcards.task:q} --width {wildcards.width} --depth {wildcards.depth} "
+        "--seed {wildcards.seed} "
         "--k {params.k} --steps {params.steps} --alpha {params.alpha} "
         "--init-gain {params.init_gain} --learning-rate {params.learning_rate} "
         "--updates {params.updates} --batch-size {params.batch_size} "
