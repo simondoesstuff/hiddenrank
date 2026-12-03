@@ -5,8 +5,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from experiments.tasks import sample_batch
-from experiments.train import LeakyRNN, TrainConfig, load_checkpoint, save_checkpoint, train
+from src.experiments.tasks import sample_batch
+from src.experiments.train import LeakyRNN, TrainConfig, load_checkpoint, save_checkpoint, train
 
 
 def test_flipflop_targets_are_parity_from_zero():

@@ -13,7 +13,7 @@ from testbook.client import TestbookNotebookClient
 from testbook.exceptions import TestbookRuntimeError
 
 ROOT = Path(__file__).resolve().parents[1]
-NOTEBOOK = ROOT / 'notebooks' / 'figure3_cde.ipynb'
+NOTEBOOK = ROOT / 'src' / 'notebooks' / 'figure3_cde.ipynb'
 TEST_SIZE, TEST_TRIALS = 512, 4
 
 
@@ -26,7 +26,8 @@ def export_directory(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def notebook(export_directory: Path) -> Iterator[TestbookNotebookClient]:
     """Override notebook scale before allocation; keep production settings intact."""
     with testbook(NOTEBOOK, execute=slice('imports', 'parameters'), timeout=180,
-                  resources={'metadata': {'path': str(ROOT)}}) as tb:
+                  resources={'metadata': {'path': str(NOTEBOOK.parent)}}) as tb:
+        assert tb.value('str(ROOT)') == str(ROOT)
         remote_path = tb.ref('Path')
         with (tb.patch('__main__.size', new=TEST_SIZE),
               tb.patch('__main__.trials', new=TEST_TRIALS),

@@ -15,7 +15,7 @@ import numpy as np
 import optax
 from einx import dot  # pyright: ignore[reportPrivateImportUsage]
 
-from experiments.tasks import TASKS, Task, output_size, sample_batch
+from .tasks import TASKS, Task, output_size, sample_batch
 
 
 class LeakyRNN(eqx.Module):

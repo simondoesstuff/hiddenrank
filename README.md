@@ -6,10 +6,10 @@ The paper is included at [docs/ostojic.pdf](docs/ostojic.pdf).
 
 ```sh
 uv sync
-uv run jupyter lab notebooks/figure3_cde.ipynb
+uv run jupyter lab src/notebooks/figure3_cde.ipynb
 ```
 
-The [notebook](notebooks/figure3_cde.ipynb) contains the task construction,
+The [notebook](src/notebooks/figure3_cde.ipynb) contains the task construction,
 network model, numerical integration, simulation loop, mean-field solver,
 analysis, plots, and optional artifact export. All code lives in the notebook.
 

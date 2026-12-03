@@ -1,7 +1,7 @@
 # Figure 3C–E
 
-Run: `uv run jupyter lab notebooks/figure3_cde.ipynb`, then run all cells.
-[Notebook](../notebooks/figure3_cde.ipynb) · [Paper](ostojic.pdf), Eqs. 144–148, 162/165;
+Open with `uv run jupyter lab src/notebooks/figure3_cde.ipynb`, then run all cells.
+[Notebook](../src/notebooks/figure3_cde.ipynb) · [Paper](ostojic.pdf), Eqs. 144–148, 162/165;
 Methods e27–e29.
 
 | Panel | Notebook calculation | Expected behavior |

@@ -5,9 +5,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from experiments.analyze import analyze, deterministic_rollout, stochastic_rollout
-from experiments.summarize import case_rows, rank_summary
-from experiments.train import LeakyRNN, save_checkpoint
+from src.experiments.analyze import analyze, deterministic_rollout, stochastic_rollout
+from src.experiments.summarize import case_rows, rank_summary
+from src.experiments.train import LeakyRNN, save_checkpoint
 
 
 @pytest.mark.parametrize("cadence", ["sequence", "step"])

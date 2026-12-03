@@ -18,7 +18,7 @@ results = expand(
     width=settings["widths"],
     seed=settings["seeds"],
 )
-model_sources = ["experiments/tasks.py", "experiments/train.py"]
+model_sources = ["src/experiments/tasks.py", "src/experiments/train.py"]
 python_environment = ["pyproject.toml", "uv.lock"]
 
 shell.prefix(
@@ -57,7 +57,7 @@ rule train:
         batch_size=settings["batch_size"],
         validation_size=settings["validation_size"],
     shell:
-        "uv run --no-sync --no-cache python -m experiments.train "
+        "uv run --no-sync --no-cache python -m src.experiments.train "
         "--task {wildcards.task:q} --width {wildcards.width} --depth {wildcards.depth} "
         "--seed {wildcards.seed} "
         "--k {params.k} --steps {params.steps} --alpha {params.alpha} "
@@ -69,7 +69,7 @@ rule train:
 rule analyze:
     input:
         checkpoint=rules.train.output,
-        sources=model_sources + ["experiments/analyze.py", "experiments/decompose.py"],
+        sources=model_sources + ["src/experiments/analyze.py", "src/experiments/decompose.py"],
     output:
         case + "/perturbations.csv",
     log:
@@ -80,7 +80,7 @@ rule analyze:
         ranks=lambda wc: ",".join(str(rank) for rank in settings["ranks"] if rank < int(wc.width)) or "0",
         noise=",".join(map(str, settings["noise"])),
     shell:
-        "uv run --no-sync --no-cache python -m experiments.analyze "
+        "uv run --no-sync --no-cache python -m src.experiments.analyze "
         "--checkpoint {input.checkpoint:q} --samples {params.samples} --repeats {params.repeats} "
         "--ranks {params.ranks:q} --noise {params.noise:q} --output {output:q} > {log:q} 2>&1"
 
@@ -88,12 +88,12 @@ rule analyze:
 rule summarize:
     input:
         cases=results,
-        source="experiments/summarize.py",
+        source="src/experiments/summarize.py",
     output:
         csv=root + "/rank_scaling.csv",
         plot=root + "/rank_scaling.png",
     log:
         root + "/summarize.log",
     shell:
-        "uv run --no-sync --no-cache python -m experiments.summarize "
+        "uv run --no-sync --no-cache python -m src.experiments.summarize "
         "--inputs {input.cases:q} --output {output.csv:q} --plot {output.plot:q} > {log:q} 2>&1"

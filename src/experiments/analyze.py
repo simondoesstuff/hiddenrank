@@ -12,9 +12,9 @@ import jax.numpy as jnp
 import numpy as np
 from einx import dot  # pyright: ignore[reportPrivateImportUsage]
 
-from experiments.decompose import pca_basis, sensitivity_basis, svd_basis
-from experiments.tasks import Task, sample_batch
-from experiments.train import LeakyRNN, load_checkpoint
+from .decompose import pca_basis, sensitivity_basis, svd_basis
+from .tasks import Task, sample_batch
+from .train import LeakyRNN, load_checkpoint
 
 Cadence = Literal["sequence", "step"]
 Distribution = Literal["gaussian", "student_t"]

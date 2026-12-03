@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from experiments.decompose import pca_basis, sensitivity_basis, svd_basis
+from src.experiments.decompose import pca_basis, sensitivity_basis, svd_basis
 
 
 def test_svd_splits_into_retained_and_tail_modes():
