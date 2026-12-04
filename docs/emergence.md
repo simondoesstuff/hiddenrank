@@ -63,6 +63,27 @@ repeats before applying the threshold. Dense baselines qualify at 95%
 exact-vector accuracy or 0.80 R². Full width is the fallback when no lower rank
 passes.
 
+## Paper figures
+
+Run `snakemake --cores 1 paper_figures` after the sweep summaries are available.
+The rule writes vector PDFs and 300 dpi PNGs to `data/emergence/paper/`.
+
+| Figure | Comparison |
+| --- | --- |
+| [1. Width](../data/emergence/paper/01-width.pdf) | Mean structured rank vs. width at depth 1, with PCA and SVD. |
+| [2. Depth](../data/emergence/paper/02-depth.pdf) | Mean PCA structured rank vs. depth at width 64. |
+| [3. Bits](../data/emergence/paper/03-bits.pdf) | Flip-flop PCA truncation rank vs. bit count at width 64 and depth 1. Bars span the seed range. |
+| [4. Integration](../data/emergence/paper/04-integration.pdf) | Euler dense-baseline performance for every seed and matched Euler vs. discrete PCA truncation ranks. |
+
+The figures use minimum structured rank per layer with all layers perturbed
+jointly. Figures 1–3 use discrete runs and show qualified/total seed counts
+under the x-axis ticks. Figure 4 uses the same counts above the bars and pairs
+qualified runs by task, architecture, and seed at `k = 2`. The width and depth
+sweeps share the `(64, 1)` architecture, counted once. Multipliers mark
+coincident rank pairs.
+
+## Sweep diagnostics
+
 The CSVs record the step size, centered state PCA rank at 95% explained
 variance, discarded weight energy, trajectory drift, and truncation storage cost
 (`2Nr` values per factored matrix and `N²` per dense matrix). Both integrations
