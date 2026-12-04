@@ -5,7 +5,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from src.experiments.analyze import analyze, deterministic_rollout, stochastic_rollout
+from src.experiments.analyze import (
+    QUALITY,
+    analyze,
+    deterministic_rollout,
+    shuffled_recurrent,
+    stochastic_rollout,
+)
+from src.experiments.decompose import svd_basis
 from src.experiments.summarize import case_rows, rank_summary
 from src.experiments.train import LeakyRNN, save_checkpoint
 
@@ -89,7 +96,22 @@ def test_rank_summary_gates_underfit_and_uses_mean_of_repeats():
     assert isolated["activity_rank_95"] == 3
 
 
-def test_depth_analysis_emits_isolated_and_joint_interventions(tmp_path: Path):
+def test_shuffle_preserves_residual_entries_in_targeted_layers():
+    trained = np.arange(1, 28, dtype=float).reshape(3, 3, 3)
+    splits = [svd_basis(matrix).split(1) for matrix in trained]
+    permutations = np.array([np.roll(np.arange(9), layer + 1) for layer in range(3)])
+    shuffled = shuffled_recurrent(trained, splits, (0, 2), permutations)
+    np.testing.assert_array_equal(shuffled[1], trained[1])
+    for layer in (0, 2):
+        residual = (shuffled[layer] - splits[layer].structured).ravel()
+        assert not np.allclose(residual, splits[layer].residual.ravel())
+        np.testing.assert_allclose(np.sort(residual), np.sort(splits[layer].residual.ravel()))
+        np.testing.assert_allclose(residual, splits[layer].residual.ravel()[permutations[layer]])
+
+
+def test_depth_analysis_perturbs_the_shuffle_selected_rank(tmp_path: Path, monkeypatch):
+    # This untrained fixture is only used to exercise the intervention plumbing.
+    monkeypatch.setitem(QUALITY, "inner_product", ("Inner-product R²", -np.inf, np.inf))
     key = jax.random.key(4)
     model = LeakyRNN(2, 4, 1, alpha=0.5, key=key, depth=2)
     checkpoint, output = tmp_path / "model.npz", tmp_path / "perturbations.csv"
@@ -98,13 +120,23 @@ def test_depth_analysis_emits_isolated_and_joint_interventions(tmp_path: Path):
         {"task": "inner_product", "width": 4, "k": 2, "steps": 4, "depth": 2,
          "alpha": 0.5, "seed": 0, "init_gain": 0.8},
     )
-    analyze(checkpoint, output, samples=8, repeats=1, ranks=[1], amplitudes=[])
+    analyze(checkpoint, output, samples=8, repeats=2, ranks=[1], amplitudes=[0.5])
     cases = case_rows([output])
     [case] = cases
     assert case == ("inner_product", 4, 0, 0.8, 2)
     rows = [row for row in cases[case] if row["method"] == "pca"]
     assert {row["layer"] for row in rows} == {"1", "2", "all"}
-    assert sum(row["intervention"] == "replace" and row["rank"] == "1" for row in rows) == 12
+    assert sum(row["intervention"] == "shuffle" for row in rows) == 12
+    for intervention in ("add", "replace"):
+        followups = [row for row in rows if row["intervention"] == intervention]
+        assert len(followups) == 24
+        assert {row["rank"] for row in followups} == {"0"}
+        assert {row["layer"] for row in followups} == {"1", "2", "all"}
+    summary = rank_summary(cases)
+    shuffle_ranks = [row for row in summary if row["intervention"] == "shuffle"]
+    assert len(shuffle_ranks) == 9
+    assert all(row["minimum_rank"] == 0 and row["retained_weight_fraction"] is None
+               for row in shuffle_ranks)
     assert all(float(row["output_rmse"]) == 0 for row in rows if row["rank"] == "4")
     [first, second] = [
         row for row in rows if row["rank"] == "0" and row["intervention"] == "delete"

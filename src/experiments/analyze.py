@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import csv
 from pathlib import Path
+from statistics import mean
 from typing import Literal
 
 import equinox as eqx
@@ -12,12 +13,31 @@ import jax.numpy as jnp
 import numpy as np
 from einx import dot  # pyright: ignore[reportPrivateImportUsage]
 
-from .decompose import pca_basis, sensitivity_basis, svd_basis
+from .decompose import Decomposition, pca_basis, sensitivity_basis, svd_basis
 from .tasks import Task, sample_batch
 from .train import LeakyRNN, load_checkpoint
 
 Cadence = Literal["sequence", "step"]
 Distribution = Literal["gaussian", "student_t"]
+QUALITY = {
+    "flipflop": ("Exact-vector accuracy", 0.95, 0.02),
+    "inner_product": ("Inner-product R²", 0.80, 0.05),
+}
+
+
+def shuffled_recurrent(
+    trained: np.ndarray,
+    splits: list[Decomposition],
+    layers: tuple[int, ...],
+    permutations: np.ndarray,
+) -> np.ndarray:
+    """Permute the residual synapses independently within each targeted layer."""
+    recurrent = trained.copy()
+    for layer in layers:
+        split = splits[layer]
+        residual = split.residual.ravel()[permutations[layer]].reshape(split.residual.shape)
+        recurrent[layer] = split.structured + residual
+    return recurrent
 
 
 def draw_scale(key: jax.Array, samples: int, distribution: Distribution) -> jax.Array:
@@ -205,11 +225,12 @@ def analyze(
         scale: float = 0,
         repeat: int = 0,
         substeps: int = 1,
-    ) -> None:
+    ) -> float:
         outputs, states = (np.asarray(array) for array in rollout)
         layers = scopes[scope]
         observed = states.reshape(samples, steps, depth, width)[:, :, layers]
         reference = reference_states.reshape(samples, steps, depth, width)[:, :, layers]
+        metrics = evaluate(task, outputs, targets, states, reference_states, reference_outputs)
         rows.append(
             {
                 **common,
@@ -228,11 +249,13 @@ def analyze(
                 "layer_state_relative_rmse": float(
                     np.linalg.norm(observed - reference) / max(np.linalg.norm(reference), 1e-12)
                 ),
-                **evaluate(task, outputs, targets, states, reference_states, reference_outputs),
+                **metrics,
             }
         )
+        return metrics["quality"]
 
-    measure(baseline, "dense", width, "baseline", 0)
+    clean_quality = measure(baseline, "dense", width, "baseline", 0)
+    _, minimum_baseline, tolerance = QUALITY[task]
     for substeps in (2, 4, 8):
         refined = deterministic_rollout(model, test_x, model.recurrent, substeps)
         measure(refined, "dense", width, "refine", 0, substeps=substeps)
@@ -255,45 +278,73 @@ def analyze(
 
     bases = [layer_bases(layer) for layer in range(depth)]
     ranks = sorted({0, width, *(rank for rank in ranks if rank <= width)})
+    shuffle_rng = np.random.default_rng(38013)
+    permutations = np.stack([
+        np.stack([shuffle_rng.permutation(width**2) for _ in range(depth)])
+        for _ in range(repeats)
+    ])
     noise_keys = jax.random.split(jax.random.key(38012), repeats)
     for method in bases[0]:
+        selected_ranks: dict[str, int] = {}
         for rank in ranks:
             splits = [basis[method].split(rank) for basis in bases]
             for scope, layers in scopes.items():
                 structured = trained.copy()
-                projectors = np.zeros_like(trained)
-                residual_norms = np.zeros(depth, dtype=trained.dtype)
                 for layer in layers:
-                    split = splits[layer]
-                    structured[layer] = split.structured
-                    residual_norms[layer] = np.linalg.norm(split.residual)
-                    projectors[layer] = split.tail_basis @ split.tail_basis.T
-                structured = jnp.asarray(structured.reshape(model.recurrent.shape))
-                residual_gain = float(np.linalg.norm(residual_norms) / np.sqrt(width * len(layers)))
+                    structured[layer] = splits[layer].structured
+                residual_gain = float(
+                    np.linalg.norm([np.linalg.norm(splits[layer].residual) for layer in layers])
+                    / np.sqrt(width * len(layers))
+                )
                 measure(
-                    deterministic_rollout(model, test_x, structured),
+                    deterministic_rollout(model, test_x, jnp.asarray(structured.reshape(model.recurrent.shape))),
                     method, rank, "delete", residual_gain, scope,
                 )
                 if rank == width:
                     continue
-                projector = jnp.asarray(projectors)
-                unit_sd = jnp.asarray(residual_norms / np.sqrt(width * (width - rank)), dtype=trained.dtype)
-                for cadence in ("sequence", "step"):
-                    for distribution in ("gaussian", "student_t"):
-                        for repeat, noise_key in enumerate(noise_keys):
-                            for amplitude in amplitudes:
-                                noisy = stochastic_rollout(
-                                    model, test_x, model.recurrent, projector, amplitude * unit_sd,
-                                    noise_key, cadence, distribution,
-                                )
-                                measure(noisy, method, rank, "add", residual_gain, scope, cadence,
-                                        distribution, amplitude, repeat)
-                            replacement = stochastic_rollout(
-                                model, test_x, structured, projector, unit_sd,
+                scores = []
+                for repeat, permutation in enumerate(permutations):
+                    shuffled = shuffled_recurrent(trained, splits, layers, permutation)
+                    rollout = deterministic_rollout(
+                        model, test_x, jnp.asarray(shuffled.reshape(model.recurrent.shape))
+                    )
+                    scores.append(measure(
+                        rollout, method, rank, "shuffle", residual_gain, scope,
+                        "fixed", "permutation", 1, repeat,
+                    ))
+                if clean_quality >= minimum_baseline and mean(scores) >= clean_quality - tolerance:
+                    selected_ranks.setdefault(scope, rank)
+
+        for scope, rank in selected_ranks.items():
+            layers = scopes[scope]
+            structured = trained.copy()
+            projectors = np.zeros_like(trained)
+            residual_norms = np.zeros(depth, dtype=trained.dtype)
+            for layer in layers:
+                split = bases[layer][method].split(rank)
+                structured[layer] = split.structured
+                residual_norms[layer] = np.linalg.norm(split.residual)
+                projectors[layer] = split.tail_basis @ split.tail_basis.T
+            retained = jnp.asarray(structured.reshape(model.recurrent.shape))
+            residual_gain = float(np.linalg.norm(residual_norms) / np.sqrt(width * len(layers)))
+            projector = jnp.asarray(projectors)
+            unit_sd = jnp.asarray(residual_norms / np.sqrt(width * (width - rank)), dtype=trained.dtype)
+            for cadence in ("sequence", "step"):
+                for distribution in ("gaussian", "student_t"):
+                    for repeat, noise_key in enumerate(noise_keys):
+                        for amplitude in amplitudes:
+                            noisy = stochastic_rollout(
+                                model, test_x, model.recurrent, projector, amplitude * unit_sd,
                                 noise_key, cadence, distribution,
                             )
-                            measure(replacement, method, rank, "replace", residual_gain, scope,
-                                    cadence, distribution, 1, repeat)
+                            measure(noisy, method, rank, "add", residual_gain, scope, cadence,
+                                    distribution, amplitude, repeat)
+                        replacement = stochastic_rollout(
+                            model, test_x, retained, projector, unit_sd,
+                            noise_key, cadence, distribution,
+                        )
+                        measure(replacement, method, rank, "replace", residual_gain, scope,
+                                cadence, distribution, 1, repeat)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="") as stream:

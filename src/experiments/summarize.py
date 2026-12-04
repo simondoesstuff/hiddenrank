@@ -15,14 +15,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
-QUALITY = {
-    "flipflop": ("Exact-vector accuracy", 0.95, 0.02),
-    "inner_product": ("Inner-product R²", 0.80, 0.05),
-}
+from .analyze import QUALITY
+
 METHODS = {"svd": "SVD", "pca": "PCA", "sensitivity": "Sensitivity"}
 COLORS = {"svd": "#2563a6", "pca": "#d2772d", "sensitivity": "#28856c"}
-RANK_CONDITIONS = (
-    ("delete", "none", "none"),
+DELETE = ("delete", "none", "none")
+SHUFFLE = ("shuffle", "fixed", "permutation")
+REPLACEMENTS = (
     ("replace", "sequence", "gaussian"),
     ("replace", "step", "gaussian"),
     ("replace", "sequence", "student_t"),
@@ -52,6 +51,8 @@ def rank_summary(cases: dict[Case, list[Row]]) -> list[dict]:
         [baseline] = [row for row in rows if row["intervention"] == "baseline"]
         clean = float(baseline["quality"])
         qualified = clean >= minimum_baseline
+        has_shuffle = any(row["intervention"] == "shuffle" for row in rows)
+        conditions = (DELETE, SHUFFLE) if has_shuffle else (DELETE, *REPLACEMENTS)
         by_layer: dict[str, list[Row]] = defaultdict(list)
         for row in rows:
             by_layer[row.get("layer", "all")].append(row)
@@ -63,7 +64,7 @@ def rank_summary(cases: dict[Case, list[Row]]) -> list[dict]:
                     if row["method"] == method:
                         key = (row["intervention"], row["cadence"], row["distribution"], int(row["rank"]))
                         candidates[key].append(row)
-                for intervention, cadence, distribution in RANK_CONDITIONS:
+                for intervention, cadence, distribution in conditions:
                     result = {
                         "task": task, "depth": depth, "width": width, "seed": seed,
                         "init_gain": gain, "layer": layer, "clean_quality": clean,
@@ -78,7 +79,7 @@ def rank_summary(cases: dict[Case, list[Row]]) -> list[dict]:
                         for rank in sorted({key[-1] for key in candidates}):
                             group = candidates.get((intervention, cadence, distribution, rank))
                             if rank == width:
-                                group = candidates.get(("delete", "none", "none", rank))
+                                group = candidates.get((*DELETE, rank))
                             if not group:
                                 continue
                             quality = mean(float(row["quality"]) for row in group)
@@ -92,9 +93,10 @@ def rank_summary(cases: dict[Case, list[Row]]) -> list[dict]:
                             )
                             result.update(
                                 minimum_rank=rank, quality_at_minimum_rank=quality,
-                                retained_weight_fraction=(
-                                    (depth - affected) * width**2 + affected * matrix_storage
-                                ) / (depth * width**2),
+                                retained_weight_fraction=None if intervention == "shuffle" else (
+                                    ((depth - affected) * width**2 + affected * matrix_storage)
+                                    / (depth * width**2)
+                                ),
                                 residual_energy_fraction=(
                                     (residual_gain / trained_gain) ** 2 if trained_gain else 0.0
                                 ),
@@ -113,6 +115,10 @@ def rank_summary(cases: dict[Case, list[Row]]) -> list[dict]:
 
 def plot_rank_scaling(cases: dict[Case, list[Row]], summary: list[dict], path: Path) -> None:
     tasks = sorted({case[0] for case in cases}, key=list(QUALITY).index)
+    has_shuffle = any(row["intervention"] == "shuffle" for row in summary)
+    controls = ((DELETE, "o"), (SHUFFLE, "D")) if has_shuffle else (
+        (DELETE, "o"), (REPLACEMENTS[0], "^"), (REPLACEMENTS[1], "s")
+    )
     figure, axes = plt.subplots(len(tasks), 3, figsize=(12, 3.5 * len(tasks)), squeeze=False)
     for index, task in enumerate(tasks):
         quality_label, _, tolerance = QUALITY[task]
@@ -124,15 +130,13 @@ def plot_rank_scaling(cases: dict[Case, list[Row]], summary: list[dict], path: P
                      label="Half width")
         for method, label in METHODS.items():
             offset = {"svd": -1.2, "pca": 0, "sensitivity": 1.2}[method]
-            for intervention, cadence, marker in (
-                ("delete", "none", "o"), ("replace", "sequence", "^"), ("replace", "step", "s")
-            ):
+            for (intervention, cadence, distribution), marker in controls:
                 by_width: dict[int, list[int]] = defaultdict(list)
                 for row in summary:
                     if (row["task"] == task and row["method"] == method
                             and row["minimum_rank"] is not None
                             and row["intervention"] == intervention and row["cadence"] == cadence
-                            and row["distribution"] in ("none", "gaussian")):
+                            and row["distribution"] == distribution):
                         by_width[row["width"]].append(row["minimum_rank"])
                 widths = sorted(by_width)
                 rank_ax.plot([width + offset for width in widths],
@@ -144,6 +148,13 @@ def plot_rank_scaling(cases: dict[Case, list[Row]], summary: list[dict], path: P
             (item["task"], item["width"], item["seed"], item["init_gain"], item["depth"])
             for item in summary if item["qualified"]
         }
+        selected = {
+            ((item["task"], item["width"], item["seed"], item["init_gain"], item["depth"]),
+             item["method"]): (item["clean_quality"], item["minimum_rank"])
+            for item in summary
+            if item["layer"] == "all" and item["intervention"] == ("shuffle" if has_shuffle else "delete")
+            and item["minimum_rank"] is not None and item["minimum_rank"] < item["width"]
+        }
         for cadence, axis in (("sequence", seq_ax), ("step", step_ax)):
             for method in METHODS:
                 for distribution, line in (("gaussian", "-"), ("student_t", "--")):
@@ -151,10 +162,10 @@ def plot_rank_scaling(cases: dict[Case, list[Row]], summary: list[dict], path: P
                     for case, rows in task_cases.items():
                         if case not in qualified or case[1] != width_max:
                             continue
-                        match = next(item for item in summary if
-                            (item["task"], item["width"], item["seed"], item["init_gain"], item["depth"]) == case
-                            and item["method"] == method and item["intervention"] == "delete")
-                        clean, rank = match["clean_quality"], match["minimum_rank"]
+                        selection = selected.get((case, method))
+                        if selection is None:
+                            continue
+                        clean, rank = selection
                         by_scale[0].append(0)
                         for row in rows:
                             if (row["method"] == method and row["intervention"] == "add"
@@ -171,8 +182,10 @@ def plot_rank_scaling(cases: dict[Case, list[Row]], summary: list[dict], path: P
         rank_ax.set(title=f"{task.replace('_', ' ').capitalize()}  ({count}/{len(task_cases)} qualified)",
                     xlabel="Network width", ylabel="Mean smallest passing rank")
         rank_ax.legend(loc="best", fontsize=8)
-    figure.suptitle("Retained rank: circles = delete, triangles = sequence replacement, "
-                    "squares = step replacement\nAdditive noise: solid = Gaussian, dashed = Student t")
+    rank_key = ("circles = delete, diamonds = shuffle" if has_shuffle else
+                "circles = delete, triangles = sequence replacement, squares = step replacement")
+    figure.suptitle(f"Retained rank: {rank_key}\n"
+                    "Additive noise: solid = Gaussian, dashed = Student t")
     figure.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(path, dpi=150)
@@ -190,7 +203,9 @@ def plot_depth(cases: dict[Case, list[Row]], path: Path) -> None:
     layers = ["all", *(str(layer) for layer in range(1, max(depths) + 1))]
     palette = plt.rcParams["axes.prop_cycle"].by_key()["color"]
     colors = {"all": "black", **{layer: palette[i % len(palette)] for i, layer in enumerate(layers[1:])}}
-    lines: dict[str, Literal["-", "--"]] = {"delete": "-", "replace": "--"}
+    has_shuffle = any(row["intervention"] == "shuffle" for rows in cases.values() for row in rows)
+    comparison = "shuffle" if has_shuffle else "replace"
+    lines: dict[str, Literal["-", "--"]] = {"delete": "-", comparison: "--"}
     for task, axes_row in zip(tasks, axes, strict=True):
         quality_name, minimum, tolerance = QUALITY[task]
         for depth, axis in zip(depths, axes_row, strict=True):
@@ -214,9 +229,10 @@ def plot_depth(cases: dict[Case, list[Row]], path: Path) -> None:
                     if intervention == "delete":
                         seed_values[layer, intervention, rank].append(delta)
                         if rank == width:
-                            seed_values[layer, "replace", rank].append(delta)
-                    elif (intervention == "replace" and row["cadence"] == "step"
-                          and row["distribution"] == "gaussian"):
+                            seed_values[layer, comparison, rank].append(delta)
+                    elif intervention == comparison and (
+                        has_shuffle or (row["cadence"] == "step" and row["distribution"] == "gaussian")
+                    ):
                         seed_values[layer, intervention, rank].append(delta)
                 for condition, repeats in seed_values.items():
                     values[condition].append(mean(repeats))
@@ -244,7 +260,8 @@ def plot_depth(cases: dict[Case, list[Row]], path: Path) -> None:
     ]
     legend += [
         Line2D([], [], color="0.4", linestyle=lines["delete"], label="Delete"),
-        Line2D([], [], color="0.4", linestyle=lines["replace"], label="Gaussian replacement per step"),
+        Line2D([], [], color="0.4", linestyle=lines[comparison],
+               label="Shuffle residual" if has_shuffle else "Gaussian replacement per step"),
         Line2D([], [], color="0.6", linestyle=":", label="Tolerance"),
     ]
     figure.suptitle(f"PCA of recurrent drive at width {width}")
