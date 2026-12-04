@@ -103,3 +103,23 @@ rule summarize:
     shell:
         "uv run --no-sync --no-cache python -m src.experiments.summarize "
         "--inputs {input.cases:q} --output {output.csv:q} --plot {output.plot:q} > {log:q} 2>&1"
+
+
+rule paper_figures:
+    input:
+        width="data/emergence/pilot-alpha1/rank_scaling.csv",
+        depth="data/emergence/depth-alpha1/rank_scaling.csv",
+        bits="data/emergence/bits/rank_scaling.csv",
+        euler_width="data/emergence/pilot-euler/rank_scaling.csv",
+        euler_depth="data/emergence/depth-euler/rank_scaling.csv",
+        sources=["src/experiments/paper_figures.py", "src/experiments/summarize.py",
+                 "src/experiments/analyze.py"],
+        environment=python_environment,
+    output:
+        expand("data/emergence/paper/{figure}.{ext}",
+               figure=["01-width", "02-depth", "03-bits", "04-integration"], ext=["pdf", "png"]),
+    shell:
+        "uv run --no-sync --no-cache python -m src.experiments.paper_figures "
+        "--width {input.width:q} --depth {input.depth:q} --bits {input.bits:q} "
+        "--euler-width {input.euler_width:q} --euler-depth {input.euler_depth:q} "
+        "--output-dir data/emergence/paper"
