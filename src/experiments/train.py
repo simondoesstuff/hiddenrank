@@ -27,6 +27,7 @@ class LeakyRNN(eqx.Module):
     readout_bias: jax.Array
     alpha: float = eqx.field(static=True)
     depth: int = eqx.field(static=True)
+    substeps: int = eqx.field(static=True)
 
     def __init__(
         self,
@@ -37,6 +38,7 @@ class LeakyRNN(eqx.Module):
         alpha: float,
         key: jax.Array,
         depth: int = 1,
+        substeps: int = 1,
     ):
         if depth < 1:
             raise ValueError("Depth must be positive.")
@@ -54,6 +56,7 @@ class LeakyRNN(eqx.Module):
         self.readout_bias = jnp.zeros(output_size, dtype=self.recurrent.dtype)
         self.alpha = alpha
         self.depth = depth
+        self.substeps = substeps
 
     def step(
         self,
@@ -61,7 +64,10 @@ class LeakyRNN(eqx.Module):
         inputs: jax.Array,
         recurrent: jax.Array | None = None,
         recurrent_noise: jax.Array | None = None,
+        *,
+        alpha: float | None = None,
     ) -> jax.Array:
+        alpha = self.alpha if alpha is None else alpha
         weights = self.recurrent if recurrent is None else recurrent
         if self.depth == 1:
             drive = dot("... h, n h -> ... n", jnp.tanh(state), weights)
@@ -73,17 +79,35 @@ class LeakyRNN(eqx.Module):
         if recurrent_noise is not None:
             drive += recurrent_noise
         if self.depth == 1:
-            return state + self.alpha * (drive + self.bias - state)
+            return state + alpha * (drive + self.bias - state)
 
         drive += self.bias
         layers = []
         for layer in range(self.depth):
             previous = state[..., layer, :]
-            current = previous + self.alpha * (drive[..., layer, :] + incoming - previous)
+            current = previous + alpha * (drive[..., layer, :] + incoming - previous)
             layers.append(current)
             if layer < self.depth - 1:
                 incoming = dot("... h, n h -> ... n", jnp.tanh(current), self.interlayer[layer])
         return jnp.stack(layers, axis=-2)
+
+    def advance(
+        self,
+        state: jax.Array,
+        inputs: jax.Array,
+        recurrent: jax.Array | None = None,
+        *,
+        refinement: int = 1,
+    ) -> jax.Array:
+        """Integrate over one input interval with the input held fixed."""
+        substeps = self.substeps * refinement
+        if substeps == 1:
+            return self.step(state, inputs, recurrent)
+        return jax.lax.fori_loop(
+            0, substeps,
+            lambda _, current: self.step(current, inputs, recurrent, alpha=self.alpha / refinement),
+            state,
+        )
 
     def initial_state(self, inputs: jax.Array) -> jax.Array:
         return jnp.zeros((inputs.shape[0], *self.bias.shape), dtype=inputs.dtype)
@@ -95,16 +119,22 @@ class LeakyRNN(eqx.Module):
 
     def __call__(self, inputs: jax.Array) -> jax.Array:
         def advance(state, pulse):
-            return self.step(state, pulse), None
+            return self.advance(state, pulse), None
 
         initial_state = self.initial_state(inputs)
         final_state, _ = jax.lax.scan(advance, initial_state, jnp.swapaxes(inputs, 0, 1))
         return self.readout_state(final_state)
 
-    def trajectory(self, inputs: jax.Array) -> jax.Array:
-        """Return membrane states including the all-zero state before the first step."""
+    def trajectory(
+        self,
+        inputs: jax.Array,
+        recurrent: jax.Array | None = None,
+        *,
+        refinement: int = 1,
+    ) -> jax.Array:
+        """Return membrane states at the input boundaries, including the initial zero state."""
         def advance(state, pulse):
-            next_state = self.step(state, pulse)
+            next_state = self.advance(state, pulse, recurrent, refinement=refinement)
             return next_state, next_state
 
         initial_state = self.initial_state(inputs)
@@ -152,12 +182,13 @@ class TrainConfig:
     validation_seed: int = 31415
     flip_curriculum: bool = True
     depth: int = 1
+    substeps: int = 1
 
     def __post_init__(self):
         if self.depth < 1:
             raise ValueError("Depth must be positive.")
-        if min(self.width, self.k, self.steps, self.batch_size) < 1:
-            raise ValueError("Width, input size, sequence length and batch size must be positive.")
+        if min(self.width, self.k, self.steps, self.batch_size, self.substeps) < 1:
+            raise ValueError("Width, input size, sequence length, batch size and substeps must be positive.")
         if self.updates < 1 or self.validation_size < 2:
             raise ValueError("Use at least one training update and two validation examples.")
         if not 0 < self.alpha <= 1 or self.learning_rate <= 0:
@@ -175,6 +206,7 @@ def train(config: TrainConfig) -> tuple[LeakyRNN, LeakyRNN, dict[str, Any]]:
         alpha=config.alpha,
         key=model_key,
         depth=config.depth,
+        substeps=config.substeps,
     )
     model = initial_model
     optimizer = optax.chain(optax.clip_by_global_norm(1.0), optax.adam(config.learning_rate))
@@ -251,6 +283,7 @@ def load_checkpoint(path: str | Path) -> tuple[LeakyRNN, LeakyRNN, dict[str, Any
             alpha=metadata["alpha"],
             key=jax.random.key(0),
             depth=depth,
+            substeps=metadata.get("substeps", 1),
         )
         models = [
             eqx.tree_at(
@@ -278,6 +311,7 @@ def main() -> None:
     parser.add_argument("--k", type=int, default=defaults.k)
     parser.add_argument("--steps", type=int, default=defaults.steps)
     parser.add_argument("--alpha", type=float, default=defaults.alpha)
+    parser.add_argument("--substeps", type=int, default=defaults.substeps)
     parser.add_argument("--seed", type=int, default=defaults.seed)
     parser.add_argument("--updates", type=int, default=defaults.updates)
     parser.add_argument("--batch-size", type=int, default=defaults.batch_size)

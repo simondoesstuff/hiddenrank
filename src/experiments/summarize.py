@@ -63,6 +63,7 @@ def rank_summary(cases: dict[Case, list[Row]]) -> list[dict]:
                 for intervention in ("delete", "shuffle"):
                     result = {
                         "task": task, "k": k, "depth": depth, "width": width, "seed": seed,
+                        "alpha": layer_rows[0].get("alpha"), "substeps": layer_rows[0].get("substeps"),
                         "layer": layer, "clean_quality": clean, "qualified": qualified,
                         "method": method, "intervention": intervention, "minimum_rank": None,
                         "quality_at_minimum_rank": None, "retained_weight_fraction": None,

@@ -5,7 +5,9 @@ configfile: "config/emergence.yaml"
 
 preset = config["preset"]
 settings = config["presets"][preset]
-run = config.get("run", preset)
+integration = config["integration"]
+integrator = config["integrations"][integration]
+run = config.get("run", preset if integration == "discrete" else f"{preset}-{integration}")
 if not isinstance(run, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", run) is None:
     raise ValueError("The run name must contain only letters, digits, hyphens, and underscores")
 
@@ -55,7 +57,8 @@ rule train:
         case + "/train.log",
     params:
         steps=lambda wc: config["steps"][wc.task],
-        alpha=config["alpha"],
+        alpha=integrator["alpha"],
+        substeps=integrator["substeps"],
         learning_rate=config["learning_rate"],
         updates=lambda wc: settings["updates"][wc.task],
         batch_size=settings["batch_size"],
@@ -64,7 +67,7 @@ rule train:
         "uv run --no-sync --no-cache python -m src.experiments.train "
         "--task {wildcards.task:q} --width {wildcards.width} --depth {wildcards.depth} "
         "--seed {wildcards.seed} "
-        "--k {wildcards.k} --steps {params.steps} --alpha {params.alpha} "
+        "--k {wildcards.k} --steps {params.steps} --alpha {params.alpha} --substeps {params.substeps} "
         "--learning-rate {params.learning_rate} "
         "--updates {params.updates} --batch-size {params.batch_size} "
         "--validation-size {params.validation_size} --output {output:q} > {log:q} 2>&1"

@@ -87,7 +87,8 @@ def test_stacked_rnn_passes_updated_rates_upward_at_each_step():
 @pytest.mark.parametrize("depth", [1, 3])
 def test_checkpoint_round_trips_trained_and_initial_weights(tmp_path: Path, depth: int):
     config = TrainConfig(
-        "inner_product", 4, steps=4, updates=1, batch_size=8, validation_size=16, depth=depth,
+        "inner_product", 4, steps=4, updates=1, batch_size=8, validation_size=16,
+        depth=depth, alpha=0.25, substeps=4,
     )
     model, initial, metadata = train(config)
     checkpoint = tmp_path / "model.npz"
@@ -95,6 +96,7 @@ def test_checkpoint_round_trips_trained_and_initial_weights(tmp_path: Path, dept
     loaded_model, loaded_initial, loaded_metadata = load_checkpoint(checkpoint)
 
     assert loaded_metadata == metadata
+    assert (loaded_model.alpha, loaded_model.substeps) == (0.25, 4)
     assert np.isfinite(metadata["metrics"]["r2"])
     assert not np.array_equal(loaded_model.recurrent, loaded_initial.recurrent)
     inputs, _ = sample_batch(jax.random.key(0), "inner_product", 8, 4, 2)
@@ -102,3 +104,16 @@ def test_checkpoint_round_trips_trained_and_initial_weights(tmp_path: Path, dept
     np.testing.assert_array_equal(loaded_initial(inputs), initial(inputs))
     if depth > 1:
         assert not np.array_equal(loaded_model.interlayer, loaded_initial.interlayer)
+
+
+def test_small_euler_step_repeats_inputs_during_training_and_rollout():
+    key = jax.random.key(0)
+    model = LeakyRNN(2, 4, 1, alpha=0.25, key=key, depth=3, substeps=4)
+    single_step = LeakyRNN(2, 4, 1, alpha=0.25, key=key, depth=3)
+    inputs = jax.random.normal(key, (3, 4, 2))
+    repeated = jnp.repeat(inputs, model.substeps, axis=1)
+
+    np.testing.assert_allclose(model(inputs), single_step(repeated), atol=1e-6)
+    np.testing.assert_allclose(
+        model.trajectory(inputs), single_step.trajectory(repeated)[:, ::4], atol=1e-6,
+    )

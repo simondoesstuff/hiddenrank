@@ -3,7 +3,10 @@ preset: smoke
 tasks: [flipflop, inner_product]
 k: {flipflop: [2], inner_product: [2]}
 steps: {flipflop: 8, inner_product: 12}
-alpha: 1.0
+integration: discrete
+integrations:
+  discrete: {alpha: 1.0, substeps: 1}
+  euler: {alpha: 0.25, substeps: 4}
 learning_rate: 0.004
 
 presets:
