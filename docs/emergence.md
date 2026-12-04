@@ -24,7 +24,7 @@ coordinate SD `k^(−1/4)`, giving targets unit variance.
 
 | Preset | Comparison | Seeds per setting |
 | --- | --- | ---: |
-| `pilot` | Both tasks at widths 32, 64, and 128, depth 1, and `k = 2` | 6 |
+| `pilot` | Both tasks at widths 32, 48, 64, 96, and 128, depth 1, and `k = 2` | 6 |
 | `depth` | Both tasks at depths 1, 2, and 4, width 64, and `k = 2` | 6 |
 | `bits` | Flip-flop at `k = 1, 2, 4, 8`, with width 64, depth 1, and eight time steps | 6 |
 | `smoke` | Short workflow check at width 16 and depths 1 and 3 | 2 |
@@ -73,14 +73,15 @@ effective ranks for joint and isolated interventions.
 
 | Sweep | Qualified at `α = 1` | Qualified at `α = 0.25` | Qualified at both |
 | --- | ---: | ---: | ---: |
-| Width | 30/36 | 6/36 | 6 |
+| Width | 49/60 | 12/60 | 10 |
 | Depth | 30/36 | 24/36 | 20 |
 | Bits | 23/24 | 2/24 | 2 |
 
 At width 64, depth 4, all six flip-flop seeds qualified at both steps. PCA
 deletion rank per layer stayed at 8 for four seeds and rose for two. At
-depth 2, all five matched flip-flop seeds went from rank 8 to 16. Across
-the width sweep, all three matched inner-product seeds stayed at rank 16.
+depth 2, all five matched flip-flop seeds went from rank 8 to 16. In the
+width sweep, three matched inner-product seeds stayed at rank 16. A seed at
+width 48 rose from 16 to 32, and one at width 96 fell from 32 to 16.
 
 ### Flip-flop bit scaling
 

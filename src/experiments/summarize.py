@@ -130,6 +130,7 @@ def plot_rank_scaling(cases: dict[Case, list[Row]], summary: list[dict], path: P
                 observed = sorted(by_width)
                 axis.plot(observed, [mean(by_width[width]) for width in observed],
                           color=COLORS[method], marker="o", label=label)
+            axis.set_xticks(widths)
             axis.set(title=f"{title} · {task.replace('_', ' ')} ({count}/{len(task_cases)})",
                      xlabel="Network width", ylabel="Mean effective rank")
             axis.legend(fontsize=8)
