@@ -60,27 +60,42 @@ def stochastic_rollout(
     def layer_keys(key: jax.Array) -> jax.Array:
         return key[None] if depth == 1 else jax.random.split(key, depth)
 
+    def draw_matrices(key: jax.Array) -> jax.Array:
+        return jax.vmap(lambda k: jax.random.normal(k, (batch, width, width)))(layer_keys(key))
+
     if cadence == "sequence":
-        coefficients = jax.vmap(
-            lambda k: jax.random.normal(k, (batch, width, width))
-        )(layer_keys(jax.random.fold_in(key, 0)))
+        sequence_matrices = draw_matrices(jax.random.fold_in(key, 0))
 
     def advance(
         state: jax.Array, step: tuple[jax.Array, jax.Array]
     ) -> tuple[jax.Array, jax.Array]:
         inputs_t, key_t = step
-        rates = jnp.tanh(state).reshape(batch, depth, width)
         if cadence == "sequence":
-            drive = dot("l b n h, b l h -> b l n", coefficients, rates)
+            coefficients = sequence_matrices
+        elif model.substeps > 1:
+            # Hold the fresh matrix through the input interval in either integrator.
+            coefficients = draw_matrices(key_t)
         else:
-            # An independent standard Gaussian matrix acting on a fixed
-            # rate vector has this exact conditional distribution.
-            drive = jax.vmap(lambda k: jax.random.normal(k, (batch, width)))(
-                layer_keys(key_t)
-            ).swapaxes(0, 1)
-            drive *= jnp.linalg.norm(rates, axis=-1, keepdims=True)
-        noise = scales[:, None] * dot("b l h, l n h -> b l n", drive, projectors)
-        next_state = model.step(state, inputs_t, recurrent, noise.reshape(state.shape))
+            coefficients = None
+
+        def substep(_, current):
+            rates = jnp.tanh(current).reshape(batch, depth, width)
+            if coefficients is None:
+                # A fresh Gaussian matrix applied once to fixed rates has this
+                # exact conditional distribution.
+                drive = jax.vmap(lambda k: jax.random.normal(k, (batch, width)))(
+                    layer_keys(key_t)
+                ).swapaxes(0, 1)
+                drive *= jnp.linalg.norm(rates, axis=-1, keepdims=True)
+            else:
+                drive = dot("l b n h, b l h -> b l n", coefficients, rates)
+            noise = scales[:, None] * dot("b l h, l n h -> b l n", drive, projectors)
+            return model.step(current, inputs_t, recurrent, noise.reshape(current.shape))
+
+        if model.substeps == 1:
+            next_state = substep(0, state)
+        else:
+            next_state = jax.lax.fori_loop(0, model.substeps, substep, state)
         return next_state, next_state
 
     final, states = jax.lax.scan(
@@ -93,21 +108,8 @@ def stochastic_rollout(
 def deterministic_rollout(
     model: LeakyRNN, inputs: jax.Array, recurrent: jax.Array, substeps: int = 1
 ) -> tuple[jax.Array, jax.Array]:
-    initial = model.initial_state(inputs)
-
-    def advance(state: jax.Array, inputs_t: jax.Array) -> tuple[jax.Array, jax.Array]:
-        def substep(_, current):
-            updated = model.step(current, inputs_t, recurrent)
-            return current + (updated - current) / substeps
-
-        if substeps == 1:
-            next_state = model.step(state, inputs_t, recurrent)
-        else:
-            next_state = jax.lax.fori_loop(0, substeps, substep, state)
-        return next_state, next_state
-
-    final, states = jax.lax.scan(advance, initial, inputs.swapaxes(0, 1))
-    return model.readout_state(final), states.swapaxes(0, 1)
+    states = model.trajectory(inputs, recurrent, refinement=substeps)
+    return model.readout_state(states[:, -1]), states[:, 1:]
 
 
 def evaluate(
@@ -177,6 +179,8 @@ def analyze(
         "seed": int(metadata["seed"]),
         "k": k,
         "samples": samples,
+        "alpha": model.alpha,
+        "substeps": model.substeps,
     }
     scopes = {"all": tuple(range(depth))}
     if depth > 1:

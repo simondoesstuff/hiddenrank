@@ -19,9 +19,10 @@ from src.experiments.train import LeakyRNN, save_checkpoint
 
 @pytest.mark.parametrize("cadence", ["sequence", "step"])
 @pytest.mark.parametrize("depth", [1, 3])
-def test_zero_noise_matches_deterministic_rollout(cadence, depth):
+@pytest.mark.parametrize("alpha, substeps", [(1.0, 1), (0.25, 4)])
+def test_zero_noise_matches_deterministic_rollout(cadence, depth, alpha, substeps):
     key = jax.random.key(1)
-    model = LeakyRNN(2, 4, 1, alpha=0.5, key=key, depth=depth)
+    model = LeakyRNN(2, 4, 1, alpha=alpha, key=key, depth=depth, substeps=substeps)
     inputs = jax.random.normal(key, (3, 5, 2))
     expected = deterministic_rollout(model, inputs, model.recurrent)
     actual = stochastic_rollout(
@@ -61,6 +62,24 @@ def test_euler_refinement_preserves_elapsed_time_and_input():
     drive = model.input_weights[0, 0] + model.bias[0]
     expected = drive * (1 - (1 - model.alpha / 4) ** (4 * np.arange(1, 4)))
     np.testing.assert_allclose(refined[0, :, 0], expected, rtol=1e-6)
+
+
+def test_euler_noise_draws_are_held_for_the_input_interval():
+    key = jax.random.key(4)
+    model = LeakyRNN(1, 1, 1, alpha=0.25, key=key, substeps=4)
+    inputs = jnp.ones((2, 3, 1))
+    weights = jnp.zeros_like(model.recurrent)
+    scale = jnp.asarray(0.1)
+    projector = jnp.ones_like(weights)
+    _, states = stochastic_rollout(model, inputs, weights, projector, scale, key, "step")
+
+    expected = model.initial_state(inputs)
+    for index, interval_key in enumerate(jax.random.split(key, inputs.shape[1])):
+        coefficient = jax.random.normal(interval_key, (inputs.shape[0], 1, 1))[:, 0]
+        for _ in range(model.substeps):
+            noise = scale * coefficient * jnp.tanh(expected)
+            expected = model.step(expected, inputs[:, index], weights, noise)
+        np.testing.assert_allclose(states[:, index], expected, atol=1e-6)
 
 
 def test_rank_summary_gates_underfit_and_uses_mean_of_repeats():

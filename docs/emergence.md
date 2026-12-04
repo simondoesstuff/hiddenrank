@@ -1,9 +1,15 @@
 # Emergent recurrent rank
 
 Train dense Equinox RNNs, then freeze their weights and test how much recurrent
-rank each task needs. The update is `h' = h + α[−h + W tanh(h) + Ux + b]`
-with `α = 1`. Stacked layers update bottom-up at each step. A linear readout
-uses the final rates of the top layer.
+rank each task needs. The update is `h' = h + α[−h + W tanh(h) + Ux + b]`.
+Stacked layers update bottom-up at each step. A linear readout uses the final
+rates of the top layer.
+
+Each preset can train and evaluate with either of two updates. The discrete
+RNN uses `α = 1` and cancels the explicit carry term. The leaky neural ODE uses
+forward Euler with `α = 0.25` and four updates per held input. Both runs use
+the same pulse durations, elapsed time, seeds, and optimizer budget. The
+comparison retrains the weights at each step size.
 
 | Task | Input and target | Held-out quality |
 | --- | --- | --- |
@@ -47,20 +53,43 @@ Apply the same retained rank per targeted layer for joint interventions.
   0.05 R² of the dense baseline. Dense baselines qualify at 95% exact-vector
   accuracy or 0.80 R². Full width is the fallback when no lower rank passes.
 - **Gaussian noise** is drawn in the discarded output subspace at the
-  shuffle-selected rank, independently per sequence or per time step. Add it
+  shuffle-selected rank, independently per sequence or per input interval.
+  Hold each draw across the Euler updates within the interval. Add it
   to `W` at the configured fractions of residual RMS, or replace `R` with
   noise at matched RMS. These tests require a qualified baseline and a
   shuffle-selected rank below full width.
 
-The CSVs include centered state PCA rank at 95% explained variance, discarded
-weight energy, trajectory drift, and deletion storage cost (`2Nr` values per
-factored matrix and `N²` per dense matrix). The depth plot compares joint and
-isolated PCA interventions.
+The CSVs record the step size, centered state PCA rank at 95% explained
+variance, discarded weight energy, trajectory drift, and deletion storage cost
+(`2Nr` values per factored matrix and `N²` per dense matrix). Both integrations
+sample trajectories at the same input boundaries. The depth plot compares
+joint and isolated PCA interventions.
 
-## Bit sweep results
+## Step-size comparison
 
-Mean PCA deletion ranks were 5.0, 7.7, 8.7, and 17.8 at `k = 1, 2, 4, 8`.
-Five of six seeds qualified at `k = 8`. All six qualified at each smaller setting.
+| Sweep | Qualified at `α = 1` | Qualified at `α = 0.25` | Qualified at both |
+| --- | ---: | ---: | ---: |
+| Width | 30/36 | 6/36 | 6 |
+| Depth | 30/36 | 24/36 | 20 |
+| Bits | 23/24 | 2/24 | 2 |
+
+At width 64, depth 4, all six flip-flop seeds qualified at both steps. PCA
+deletion rank per layer stayed at 8 for four seeds and rose for two. At
+depth 2, all five matched flip-flop seeds went from rank 8 to 16. Across
+the width sweep, all three matched inner-product seeds stayed at rank 16.
+
+### Flip-flop bit scaling
+
+| Bits | Qualified at `α = 1` | Qualified at `α = 0.25` | PCA deletion rank on matched seeds |
+| ---: | ---: | ---: | --- |
+| 1 | 6/6 | 1/6 | 5 → 8 |
+| 2 | 6/6 | 1/6 | 8 → 24 |
+| 4 | 6/6 | 0/6 | — |
+| 8 | 5/6 | 0/6 | — |
+
+At `α = 1`, mean PCA deletion ranks were 5.0, 7.7, 8.7, and 17.8 across the
+four bit counts. The smaller step produced too few qualified runs to estimate
+the rank scaling under the same training recipe.
 
 The structured-plus-random hypothesis comes from [Mastrogiuseppe & Ostojic
 (2018)](https://doi.org/10.1016/j.neuron.2018.07.003).

@@ -33,6 +33,10 @@ snakemake --cores 4 --config preset=depth  # depths 1, 2, and 4 at width 64, six
 snakemake --cores 4 --config preset=bits   # flip-flop with 1, 2, 4, and 8 bits, six seeds
 ```
 
+These commands use the discrete RNN (`alpha=1`). Add `integration=euler` to any
+preset to retrain and evaluate at `alpha=0.25`. Euler runs hold each input for
+four updates and default to `data/emergence/<preset>-euler/`.
+
 [Experiment design and metrics](docs/emergence.md). [Presets](config/emergence.yaml).
 Each run produces model checkpoints, perturbation CSVs, logs, and a rank-scaling
 summary and plot under `data/emergence/<run>/`. Depth runs compare isolated
