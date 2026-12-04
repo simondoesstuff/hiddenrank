@@ -16,13 +16,13 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator
 
-from .summarize import Case, INTERVENTIONS, LINE_STYLES, METHODS, QUALITY
+from .summarize import Case, INTERVENTIONS, QUALITY
 
 TASKS = {"flipflop": "Flip-flop", "inner_product": "Inner product"}
-COLORS = ("#175a8b", "#ad5721", "#68529c")
-MARKERS = ("o", "s", "^")
+COLORS = ("#175a8b", "#ad5721")
 RANK_LABEL = "Structured rank per layer"
 PCA_TRUNCATION = ("pca", "delete")
+PCA_SEQUENCE_SHUFFLE = ("pca", "shuffle_sequence")
 
 
 class SeedResult(NamedTuple):
@@ -84,44 +84,36 @@ def counts(cases: Iterable[Case], summary: Summary) -> str:
     return f"{sum(qualified)}/{len(qualified)}"
 
 
-def scaling_figure(
-    summary: Summary, sweep: str, xlabel: str, methods: tuple[str, ...],
-) -> Figure:
-    figure, axes = plt.subplots(len(methods), 2, figsize=(7.2, 2.05 * len(methods) + 0.75),
-                               sharex="col", sharey=True, squeeze=False)
+def scaling_figure(summary: Summary, sweep: str, xlabel: str) -> Figure:
+    figure, axes = plt.subplots(1, 2, figsize=(7.2, 2.8), sharey=True)
     figure.subplots_adjust(left=0.15, right=0.98, bottom=1.02 / figure.get_figheight(),
-                           top=1 - 0.30 / figure.get_figheight(), wspace=0.16, hspace=0.19)
+                           top=1 - 0.30 / figure.get_figheight(), wspace=0.16)
     cases_at: dict[tuple[str, int], list[Case]] = defaultdict(list)
     for case in summary:
         if case.k == 2:
             value = case.width if sweep == "width" else case.depth
             cases_at[case.task, value].append(case)
-    for column, (task, title) in enumerate(TASKS.items()):
+    for axis, (task, title) in zip(axes, TASKS.items(), strict=True):
         values = sorted(value for name, value in cases_at if name == task)
-        axes[0, column].set_title(title)
-        for row, method in enumerate(methods):
-            axis = axes[row, column]
-            for (intervention, label), color, line, marker in zip(
-                INTERVENTIONS.items(), COLORS, LINE_STYLES, MARKERS, strict=True,
-            ):
-                averages = []
-                for value in values:
-                    ranks = [summary[case][method, intervention].rank for case in cases_at[task, value]]
-                    observed = [rank for rank in ranks if rank is not None]
-                    averages.append(mean(observed) if observed else float("nan"))
-                axis.plot(values, averages, linestyle=line, color=color, marker=marker, label=label,
-                          markerfacecolor="white", markersize=4.6)
-            if column == 0:
-                axis.text(-0.19, 0.5, METHODS[method], transform=axis.transAxes,
-                          ha="center", va="center", rotation=90, fontweight="bold")
+        axis.set_title(title)
+        for treatment, color, line, marker in zip(
+            (PCA_TRUNCATION, PCA_SEQUENCE_SHUFFLE), COLORS, ("-", "--"), ("o", "s"), strict=True,
+        ):
+            averages = []
+            for value in values:
+                ranks = [summary[case][treatment].rank for case in cases_at[task, value]]
+                observed = [rank for rank in ranks if rank is not None]
+                averages.append(mean(observed) if observed else float("nan"))
+            axis.plot(values, averages, linestyle=line, color=color, marker=marker,
+                      label=f"PCA · {INTERVENTIONS[treatment[1]]}", markerfacecolor="white", markersize=4.6)
         labels = [f"{value}\n({counts(cases_at[task, value], summary)})" for value in values]
-        axes[-1, column].set_xticks(values, labels)
-    axes[0, 0].set_ylim(bottom=0)
-    axes[0, 0].yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
-    figure.supylabel(f"Mean {RANK_LABEL.lower()}", x=0.029, y=0.56)
+        axis.set_xticks(values, labels)
+    axes[0].set_ylim(bottom=0)
+    axes[0].yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+    axes[0].set_ylabel(f"Mean {RANK_LABEL.lower()}")
     figure.supxlabel(xlabel, x=0.565, y=0.38 / figure.get_figheight())
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    figure.legend(handles, labels, loc="lower center", ncols=3, frameon=False)
+    handles, labels = axes[0].get_legend_handles_labels()
+    figure.legend(handles, labels, loc="lower center", ncols=2, frameon=False)
     return figure
 
 
@@ -253,8 +245,8 @@ def main() -> None:
         "xtick.labelsize": 8, "ytick.labelsize": 8, "legend.fontsize": 8, "pdf.fonttype": 42,
     }):
         figures = (
-            scaling_figure(width, "width", "Width (depth 1, $k=2$)", ("pca", "svd")),
-            scaling_figure(depth, "depth", "Depth (width 64, $k=2$)", ("pca",)),
+            scaling_figure(width, "width", "Width (depth 1, $k=2$)"),
+            scaling_figure(depth, "depth", "Depth (width 64, $k=2$)"),
             bit_figure(bits),
             integration_figure(discrete, euler),
         )

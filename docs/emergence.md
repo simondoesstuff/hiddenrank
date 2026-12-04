@@ -70,8 +70,8 @@ The rule writes vector PDFs and 300 dpi PNGs to `data/emergence/paper/`.
 
 | Figure | Comparison |
 | --- | --- |
-| [1. Width](../data/emergence/paper/01-width.pdf) | Mean structured rank vs. width at depth 1, with PCA and SVD. |
-| [2. Depth](../data/emergence/paper/02-depth.pdf) | Mean PCA structured rank vs. depth at width 64. |
+| [1. Width](../data/emergence/paper/01-width.pdf) | PCA truncation vs. per-sequence shuffle across widths at depth 1. |
+| [2. Depth](../data/emergence/paper/02-depth.pdf) | PCA truncation vs. per-sequence shuffle across depths at width 64. |
 | [3. Bits](../data/emergence/paper/03-bits.pdf) | Flip-flop PCA truncation rank vs. bit count at width 64 and depth 1. Bars span the seed range. |
 | [4. Integration](../data/emergence/paper/04-integration.pdf) | Euler dense-baseline performance for every seed and matched Euler vs. discrete PCA truncation ranks. |
 
