@@ -16,6 +16,25 @@ flips. Validation and testing use the full sequence distribution. The dot
 inputs have coordinate SD `k^(−1/4)`, giving the dot product unit variance.
 Training, calibration, and testing draw independent sequences.
 
+## Explored variables
+
+| Variable | Compared settings |
+| --- | --- |
+| Task | Flip-flop vs. inner product |
+| Network width | 32, 64, and 128 at depth 1 |
+| Network depth | 1, 2, and 4 at width 64 |
+| Recurrent initialization gain | 0.8 vs. 1.2 in the width sweep |
+| Random seed | 0, 1, and 2 per task and architecture |
+| Rank decomposition | Weight SVD vs. recurrent-drive PCA vs. sensitivity-ranked SVD |
+| Retained rank | Rank 0 through full width on a sampled grid, with the same rank per targeted layer |
+| Intervention scope | Each recurrent layer individually vs. all layers together |
+| Unstructured residual | Delete it vs. shuffle its entries, compared with the dense baseline |
+| Noise intervention | Add noise to the dense matrix vs. replace the residual with noise |
+| Noise distribution | Gaussian vs. Student t (5 degrees of freedom), with matched variance |
+| Noise resampling | Once per sequence vs. once per time step |
+| Noise amplitude | Add at 0.125, 0.25, 0.5, or 1× residual RMS in the width sweep and 0.5× in the depth sweep. Replace at 1×. |
+| Euler discretization | 1, 2, 4, or 8 substeps per input step in the dense baseline |
+
 ## Splitting the frozen recurrent matrices
 
 Each method chooses orthonormal directions `Q` for the retained recurrent
@@ -29,7 +48,7 @@ recurrent layers together using a common rank per layer.
 | --- | --- |
 | SVD | Top left singular vectors of `W` |
 | PCA | Top eigenvectors of the uncentered second moment of `W tanh(h)` on clean calibration trajectories. This preserves the bias and minimizes squared recurrent-drive error on those trajectories. |
-| Sensitivity | Left singular vectors ordered by final-output displacement when 25%, 50%, and 100% of each rank-one term is removed in turn. The rank sweep ablates multiple modes together. |
+| Sensitivity | Left singular vectors ordered by the mean increase in task MSE when 25%, 50%, and 100% of each rank-one term is removed in turn. The rank sweep ablates multiple modes together. |
 
 The CSVs report the number of centered state PCs explaining 95% of clean
 trajectory variance in the targeted layer or across the concatenated layers
