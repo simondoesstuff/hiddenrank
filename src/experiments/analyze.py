@@ -13,12 +13,11 @@ import jax.numpy as jnp
 import numpy as np
 from einx import dot  # pyright: ignore[reportPrivateImportUsage]
 
-from .decompose import Decomposition, pca_basis, sensitivity_basis, svd_basis
+from .decompose import Decomposition, pca_basis, svd_basis
 from .tasks import Task, sample_batch
 from .train import LeakyRNN, load_checkpoint
 
 Cadence = Literal["sequence", "step"]
-Distribution = Literal["gaussian", "student_t"]
 QUALITY = {
     "flipflop": ("Exact-vector accuracy", 0.95, 0.02),
     "inner_product": ("Inner-product R²", 0.80, 0.05),
@@ -40,13 +39,6 @@ def shuffled_recurrent(
     return recurrent
 
 
-def draw_scale(key: jax.Array, samples: int, distribution: Distribution) -> jax.Array:
-    if distribution == "gaussian":
-        return jnp.ones((samples,))
-    # A shared scale per matrix gives a Student t draw with df=5 and unit variance.
-    return jnp.sqrt(3 / jax.random.chisquare(key, 5, shape=(samples,)))
-
-
 @eqx.filter_jit
 def stochastic_rollout(
     model: LeakyRNN,
@@ -56,7 +48,6 @@ def stochastic_rollout(
     coefficient_sd: jax.Array,
     key: jax.Array,
     cadence: Cadence,
-    distribution: Distribution,
 ) -> tuple[jax.Array, jax.Array]:
     """Return final outputs and post-update states for a perturbed rollout."""
     batch, steps, _ = inputs.shape
@@ -70,14 +61,9 @@ def stochastic_rollout(
         return key[None] if depth == 1 else jax.random.split(key, depth)
 
     if cadence == "sequence":
-        matrix_key, scale_key = jax.random.split(key)
         coefficients = jax.vmap(
             lambda k: jax.random.normal(k, (batch, width, width))
-        )(layer_keys(matrix_key))
-        sequence_scales = jax.vmap(lambda k: draw_scale(k, batch, distribution))(
-            layer_keys(scale_key)
-        )
-        coefficients *= sequence_scales[..., None, None]
+        )(layer_keys(jax.random.fold_in(key, 0)))
 
     def advance(
         state: jax.Array, step: tuple[jax.Array, jax.Array]
@@ -87,17 +73,12 @@ def stochastic_rollout(
         if cadence == "sequence":
             drive = dot("l b n h, b l h -> b l n", coefficients, rates)
         else:
-            vector_key, scale_key = jax.random.split(key_t)
             # An independent standard Gaussian matrix acting on a fixed
             # rate vector has this exact conditional distribution.
             drive = jax.vmap(lambda k: jax.random.normal(k, (batch, width)))(
-                layer_keys(vector_key)
+                layer_keys(key_t)
             ).swapaxes(0, 1)
             drive *= jnp.linalg.norm(rates, axis=-1, keepdims=True)
-            step_scales = jax.vmap(lambda k: draw_scale(k, batch, distribution))(
-                layer_keys(scale_key)
-            ).T
-            drive *= step_scales[..., None]
         noise = scales[:, None] * dot("b l h, l n h -> b l n", drive, projectors)
         next_state = model.step(state, inputs_t, recurrent, noise.reshape(state.shape))
         return next_state, next_state
@@ -163,16 +144,15 @@ def analyze(
     ranks: list[int],
     amplitudes: list[float],
 ) -> None:
-    model, initial, metadata = load_checkpoint(checkpoint)
+    model, _, metadata = load_checkpoint(checkpoint)
     task: Task = metadata["task"]
     depth, width = model.depth, int(metadata["width"])
     matrix_shape = (depth, width, width)
     trained = np.asarray(model.recurrent).reshape(matrix_shape)
-    initial_weights = np.asarray(initial.recurrent).reshape(matrix_shape)
     steps, k = int(metadata["steps"]), int(metadata["k"])
     cal_x, _ = sample_batch(jax.random.key(38010), task, samples, steps, k)
     test_x, test_y = sample_batch(jax.random.key(38011), task, samples, steps, k)
-    cal_y, cal_states = deterministic_rollout(model, cal_x, model.recurrent)
+    _, cal_states = deterministic_rollout(model, cal_x, model.recurrent)
     baseline = deterministic_rollout(model, test_x, model.recurrent)
     reference_outputs, reference_states = (np.asarray(array) for array in baseline)
     targets = np.asarray(test_y)
@@ -195,36 +175,28 @@ def analyze(
         "depth": depth,
         "width": width,
         "seed": int(metadata["seed"]),
-        "init_gain": float(metadata["init_gain"]),
+        "k": k,
         "samples": samples,
     }
     scopes = {"all": tuple(range(depth))}
     if depth > 1:
         scopes.update({str(layer + 1): (layer,) for layer in range(depth)})
-    scope_stats = {}
-    for scope, layers in scopes.items():
-        matrices = trained[list(layers)]
-        normalization = np.sqrt(width * len(layers))
-        scope_stats[scope] = {
-            "activity_rank_95": activity_rank(state_samples[:, layers].reshape(len(state_samples), -1)),
-            "training_change_rms_gain": float(
-                np.linalg.norm(matrices - initial_weights[list(layers)]) / normalization
-            ),
-            "trained_rms_gain": float(np.linalg.norm(matrices) / normalization),
-        }
+    activity_ranks = {
+        scope: activity_rank(state_samples[:, layers].reshape(len(state_samples), -1))
+        for scope, layers in scopes.items()
+    }
+    trained_energy = {scope: float(np.sum(trained[list(layers)]**2)) for scope, layers in scopes.items()}
 
     def measure(
         rollout: tuple[jax.Array, jax.Array],
         method: str,
         rank: int,
         intervention: str,
-        residual_gain: float,
+        residual_energy: float,
         scope: str = "all",
         cadence: str = "none",
-        distribution: str = "none",
         scale: float = 0,
         repeat: int = 0,
-        substeps: int = 1,
     ) -> float:
         outputs, states = (np.asarray(array) for array in rollout)
         layers = scopes[scope]
@@ -234,18 +206,17 @@ def analyze(
         rows.append(
             {
                 **common,
-                **scope_stats[scope],
+                "activity_rank_95": activity_ranks[scope],
                 "layer": scope,
                 "method": method,
                 "rank": rank,
                 "intervention": intervention,
                 "cadence": cadence,
-                "distribution": distribution,
                 "scale": scale,
                 "repeat": repeat,
-                "euler_substeps": substeps,
-                "residual_rms_gain": residual_gain,
-                "noise_rms_gain": residual_gain * scale,
+                "residual_energy_fraction": (
+                    residual_energy / trained_energy[scope] if trained_energy[scope] else 0.0
+                ),
                 "layer_state_relative_rmse": float(
                     np.linalg.norm(observed - reference) / max(np.linalg.norm(reference), 1e-12)
                 ),
@@ -256,24 +227,12 @@ def analyze(
 
     clean_quality = measure(baseline, "dense", width, "baseline", 0)
     _, minimum_baseline, tolerance = QUALITY[task]
-    for substeps in (2, 4, 8):
-        refined = deterministic_rollout(model, test_x, model.recurrent, substeps)
-        measure(refined, "dense", width, "refine", 0, substeps=substeps)
 
     def layer_bases(layer: int):
-        def score(recurrent: np.ndarray) -> float:
-            candidate = trained.copy()
-            candidate[layer] = recurrent
-            outputs, _ = deterministic_rollout(
-                model, cal_x, jnp.asarray(candidate.reshape(model.recurrent.shape))
-            )
-            return -float(jnp.mean(jnp.square(outputs - cal_y)))
-
         weights = trained[layer]
         return {
             "svd": svd_basis(weights),
             "pca": pca_basis(weights, cal_rates[:, :, layer]),
-            "sensitivity": sensitivity_basis(weights, score),
         }
 
     bases = [layer_bases(layer) for layer in range(depth)]
@@ -292,13 +251,12 @@ def analyze(
                 structured = trained.copy()
                 for layer in layers:
                     structured[layer] = splits[layer].structured
-                residual_gain = float(
-                    np.linalg.norm([np.linalg.norm(splits[layer].residual) for layer in layers])
-                    / np.sqrt(width * len(layers))
+                residual_energy = sum(
+                    float(np.sum(splits[layer].residual**2)) for layer in layers
                 )
                 measure(
                     deterministic_rollout(model, test_x, jnp.asarray(structured.reshape(model.recurrent.shape))),
-                    method, rank, "delete", residual_gain, scope,
+                    method, rank, "delete", residual_energy, scope,
                 )
                 if rank == width:
                     continue
@@ -309,8 +267,8 @@ def analyze(
                         model, test_x, jnp.asarray(shuffled.reshape(model.recurrent.shape))
                     )
                     scores.append(measure(
-                        rollout, method, rank, "shuffle", residual_gain, scope,
-                        "fixed", "permutation", 1, repeat,
+                        rollout, method, rank, "shuffle", residual_energy, scope,
+                        "fixed", 1, repeat,
                     ))
                 if clean_quality >= minimum_baseline and mean(scores) >= clean_quality - tolerance:
                     selected_ranks.setdefault(scope, rank)
@@ -326,25 +284,23 @@ def analyze(
                 residual_norms[layer] = np.linalg.norm(split.residual)
                 projectors[layer] = split.tail_basis @ split.tail_basis.T
             retained = jnp.asarray(structured.reshape(model.recurrent.shape))
-            residual_gain = float(np.linalg.norm(residual_norms) / np.sqrt(width * len(layers)))
+            residual_energy = float(np.sum(residual_norms**2))
             projector = jnp.asarray(projectors)
             unit_sd = jnp.asarray(residual_norms / np.sqrt(width * (width - rank)), dtype=trained.dtype)
             for cadence in ("sequence", "step"):
-                for distribution in ("gaussian", "student_t"):
-                    for repeat, noise_key in enumerate(noise_keys):
-                        for amplitude in amplitudes:
-                            noisy = stochastic_rollout(
-                                model, test_x, model.recurrent, projector, amplitude * unit_sd,
-                                noise_key, cadence, distribution,
-                            )
-                            measure(noisy, method, rank, "add", residual_gain, scope, cadence,
-                                    distribution, amplitude, repeat)
-                        replacement = stochastic_rollout(
-                            model, test_x, retained, projector, unit_sd,
-                            noise_key, cadence, distribution,
+                for repeat, noise_key in enumerate(noise_keys):
+                    for amplitude in amplitudes:
+                        noisy = stochastic_rollout(
+                            model, test_x, model.recurrent, projector, amplitude * unit_sd,
+                            noise_key, cadence,
                         )
-                        measure(replacement, method, rank, "replace", residual_gain, scope,
-                                cadence, distribution, 1, repeat)
+                        measure(noisy, method, rank, "add", residual_energy, scope, cadence,
+                                amplitude, repeat)
+                    replacement = stochastic_rollout(
+                        model, test_x, retained, projector, unit_sd, noise_key, cadence,
+                    )
+                    measure(replacement, method, rank, "replace", residual_energy, scope,
+                            cadence, 1, repeat)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="") as stream:

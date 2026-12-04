@@ -36,7 +36,6 @@ class LeakyRNN(eqx.Module):
         *,
         alpha: float,
         key: jax.Array,
-        init_gain: float = 0.8,
         depth: int = 1,
     ):
         if depth < 1:
@@ -44,7 +43,7 @@ class LeakyRNN(eqx.Module):
         recurrent_key, input_key, bias_key, readout_key = jax.random.split(key, 4)
         hidden_shape = (width,) if depth == 1 else (depth, width)
         self.recurrent = jax.random.normal(recurrent_key, (*hidden_shape, width)) * (
-            init_gain / width**0.5
+            0.8 / width**0.5
         )
         self.input_weights = jax.random.normal(input_key, (width, k)) / k**0.5
         self.interlayer = jax.random.normal(
@@ -144,12 +143,11 @@ class TrainConfig:
     width: int
     k: int = 2
     steps: int = 12
-    alpha: float = 0.5
+    alpha: float = 1.0
     seed: int = 0
     updates: int = 1500
     batch_size: int = 64
     learning_rate: float = 0.004
-    init_gain: float = 0.8
     validation_size: int = 1024
     validation_seed: int = 31415
     flip_curriculum: bool = True
@@ -162,8 +160,8 @@ class TrainConfig:
             raise ValueError("Width, input size, sequence length and batch size must be positive.")
         if self.updates < 1 or self.validation_size < 2:
             raise ValueError("Use at least one training update and two validation examples.")
-        if not 0 < self.alpha <= 1 or self.init_gain < 0 or self.learning_rate <= 0:
-            raise ValueError("Require alpha in (0, 1], nonnegative gain and positive learning rate.")
+        if not 0 < self.alpha <= 1 or self.learning_rate <= 0:
+            raise ValueError("Require alpha in (0, 1] and a positive learning rate.")
         if self.task == "inner_product" and self.steps < 4:
             raise ValueError("The inner product task needs at least four time steps.")
 
@@ -176,7 +174,6 @@ def train(config: TrainConfig) -> tuple[LeakyRNN, LeakyRNN, dict[str, Any]]:
         output_size(config.task, config.k),
         alpha=config.alpha,
         key=model_key,
-        init_gain=config.init_gain,
         depth=config.depth,
     )
     model = initial_model
@@ -253,7 +250,6 @@ def load_checkpoint(path: str | Path) -> tuple[LeakyRNN, LeakyRNN, dict[str, Any
             output_size(metadata["task"], k),
             alpha=metadata["alpha"],
             key=jax.random.key(0),
-            init_gain=metadata["init_gain"],
             depth=depth,
         )
         models = [
@@ -286,7 +282,6 @@ def main() -> None:
     parser.add_argument("--updates", type=int, default=defaults.updates)
     parser.add_argument("--batch-size", type=int, default=defaults.batch_size)
     parser.add_argument("--learning-rate", type=float, default=defaults.learning_rate)
-    parser.add_argument("--init-gain", type=float, default=defaults.init_gain)
     parser.add_argument("--validation-size", type=int, default=defaults.validation_size)
     parser.add_argument("--validation-seed", type=int, default=defaults.validation_seed)
     parser.add_argument("--flip-curriculum", action=argparse.BooleanOptionalAction, default=True)

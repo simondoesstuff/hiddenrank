@@ -43,8 +43,9 @@ def test_inner_product_targets_use_separated_pulses():
         np.testing.assert_allclose(target[0], sequence[first] @ sequence[second], atol=1e-7)
 
 
-def test_leaky_rnn_uses_euler_drift_and_terminal_readout():
-    model = LeakyRNN(2, 4, 1, alpha=0.5, key=jax.random.key(0))
+@pytest.mark.parametrize("alpha", [0.5, 1.0])
+def test_leaky_rnn_uses_euler_drift_and_terminal_readout(alpha):
+    model = LeakyRNN(2, 4, 1, alpha=alpha, key=jax.random.key(0))
     inputs = jnp.ones((3, 2, 2))
     states = model.trajectory(inputs)
     assert states.shape == (3, 3, 4)
