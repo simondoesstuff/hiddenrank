@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 from einx import dot  # pyright: ignore[reportPrivateImportUsage]
 
-from .decompose import Decomposition, pca_basis, sensitivity_basis, svd_basis
+from .decompose import Decomposition, pca_basis, svd_basis
 from .tasks import Task, sample_batch
 from .train import LeakyRNN, load_checkpoint
 
@@ -154,7 +154,7 @@ def analyze(
     steps, k = int(metadata["steps"]), int(metadata["k"])
     cal_x, _ = sample_batch(jax.random.key(38010), task, samples, steps, k)
     test_x, test_y = sample_batch(jax.random.key(38011), task, samples, steps, k)
-    cal_y, cal_states = deterministic_rollout(model, cal_x, model.recurrent)
+    _, cal_states = deterministic_rollout(model, cal_x, model.recurrent)
     baseline = deterministic_rollout(model, test_x, model.recurrent)
     reference_outputs, reference_states = (np.asarray(array) for array in baseline)
     targets = np.asarray(test_y)
@@ -233,19 +233,10 @@ def analyze(
     _, minimum_baseline, tolerance = QUALITY[task]
 
     def layer_bases(layer: int):
-        def score(recurrent: np.ndarray) -> float:
-            candidate = trained.copy()
-            candidate[layer] = recurrent
-            outputs, _ = deterministic_rollout(
-                model, cal_x, jnp.asarray(candidate.reshape(model.recurrent.shape))
-            )
-            return -float(jnp.mean(jnp.square(outputs - cal_y)))
-
         weights = trained[layer]
         return {
             "svd": svd_basis(weights),
             "pca": pca_basis(weights, cal_rates[:, :, layer]),
-            "sensitivity": sensitivity_basis(weights, score),
         }
 
     bases = [layer_bases(layer) for layer in range(depth)]

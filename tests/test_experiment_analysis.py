@@ -142,6 +142,7 @@ def test_depth_analysis_perturbs_the_shuffle_selected_rank(tmp_path: Path, monke
     cases = case_rows([output])
     [case] = cases
     assert case == Case("inner_product", 3, 4, 2, 0)
+    assert {row["method"] for row in cases[case]} == {"dense", "pca", "svd"}
     assert {row["intervention"] for row in cases[case]} == {"baseline", "delete", "shuffle", "add", "replace"}
     rows = [row for row in cases[case] if row["method"] == "pca"]
     assert {row["layer"] for row in rows} == {"1", "2", "all"}
@@ -154,7 +155,8 @@ def test_depth_analysis_perturbs_the_shuffle_selected_rank(tmp_path: Path, monke
         assert {row["layer"] for row in followups} == {"1", "2", "all"}
     summary = rank_summary(cases)
     shuffle_ranks = [row for row in summary if row["intervention"] == "shuffle"]
-    assert len(shuffle_ranks) == 9
+    assert {row["method"] for row in summary} == {"pca", "svd"}
+    assert len(shuffle_ranks) == 6
     assert all(row["minimum_rank"] == 0 and row["retained_weight_fraction"] is None
                for row in shuffle_ranks)
     assert all(float(row["output_rmse"]) == 0 for row in rows if row["rank"] == "4")

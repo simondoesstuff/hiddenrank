@@ -17,8 +17,8 @@ from matplotlib.lines import Line2D
 
 from .analyze import QUALITY
 
-METHODS = {"svd": "SVD", "pca": "PCA", "sensitivity": "Sensitivity"}
-COLORS = {"svd": "#2563a6", "pca": "#d2772d", "sensitivity": "#28856c"}
+METHODS = {"svd": "SVD", "pca": "PCA"}
+COLORS = {"svd": "#2563a6", "pca": "#d2772d"}
 
 
 class Case(NamedTuple):

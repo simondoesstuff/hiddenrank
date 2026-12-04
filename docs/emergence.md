@@ -45,7 +45,6 @@ Apply the same retained rank per targeted layer for joint interventions.
 | --- | --- |
 | SVD | Leading left singular vectors of `W` |
 | PCA | Leading directions of the uncentered second moment of the recurrent drive on clean calibration trajectories |
-| Sensitivity | Left singular vectors ordered by mean task MSE increase when 25%, 50%, and 100% of each mode is removed individually |
 
 - **Delete** keeps `S`. **Shuffle** uses `S + shuffle(R)`, independently
   permuting entries within each targeted layer and holding them fixed during the
