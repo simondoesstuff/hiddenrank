@@ -4,102 +4,84 @@ from __future__ import annotations
 import argparse
 import csv
 from pathlib import Path
-from statistics import mean
 from typing import Literal
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from einx import dot  # pyright: ignore[reportPrivateImportUsage]
 
-from .decompose import Decomposition, pca_basis, svd_basis
+from .decompose import pca_basis, svd_basis
 from .tasks import Task, sample_batch
 from .train import LeakyRNN, load_checkpoint
 
-Cadence = Literal["sequence", "step"]
+Shuffle = Literal["shuffle_sequence", "shuffle_step"]
+SHUFFLES: tuple[Shuffle, ...] = ("shuffle_sequence", "shuffle_step")
 QUALITY = {
     "flipflop": ("Exact-vector accuracy", 0.95, 0.02),
     "inner_product": ("Inner-product R²", 0.80, 0.05),
 }
 
 
-def shuffled_recurrent(
-    trained: np.ndarray,
-    splits: list[Decomposition],
-    layers: tuple[int, ...],
-    permutations: np.ndarray,
-) -> np.ndarray:
-    """Permute the residual synapses independently within each targeted layer."""
-    recurrent = trained.copy()
-    for layer in layers:
-        split = splits[layer]
-        residual = split.residual.ravel()[permutations[layer]].reshape(split.residual.shape)
-        recurrent[layer] = split.structured + residual
-    return recurrent
+@eqx.filter_jit
+def residual_permutations(
+    key: jax.Array, batch: int, depth: int, width: int, updates: int
+) -> jax.Array:
+    """Draw one permutation per update, sequence, and layer."""
+    entries = jnp.arange(width**2, dtype=np.min_scalar_type(width**2 - 1))
+    entries = jnp.broadcast_to(entries, (batch, depth, width**2))
+
+    def permute(index):
+        return jax.random.permutation(
+            jax.random.fold_in(key, index), entries, axis=-1, independent=True
+        )
+
+    return jax.lax.map(permute, jnp.arange(updates))
+
+
+def shuffle_residual(residual: jax.Array, permutation: jax.Array) -> jax.Array:
+    flat = residual.reshape(1, residual.shape[0], -1)
+    return jnp.take_along_axis(flat, permutation, axis=-1, mode="clip").reshape(
+        permutation.shape[0], *residual.shape
+    )
 
 
 @eqx.filter_jit
-def stochastic_rollout(
+def shuffled_rollout(
     model: LeakyRNN,
     inputs: jax.Array,
-    recurrent: jax.Array,
-    tail_projector: jax.Array,
-    coefficient_sd: jax.Array,
-    key: jax.Array,
-    cadence: Cadence,
+    structured: jax.Array,
+    residual: jax.Array,
+    permutations: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
-    """Return final outputs and post-update states for a perturbed rollout."""
+    """Hold one permutation for the sequence, or apply one at every update."""
     batch, steps, _ = inputs.shape
-    width = recurrent.shape[-1]
-    depth = model.depth
-    initial = model.initial_state(inputs)
-    projectors = tail_projector.reshape(depth, width, width)
-    scales = coefficient_sd.reshape(depth)
 
-    def layer_keys(key: jax.Array) -> jax.Array:
-        return key[None] if depth == 1 else jax.random.split(key, depth)
+    def weights_at(index: jax.Array | int) -> jax.Array:
+        shuffled = shuffle_residual(residual, permutations[index])
+        return (structured + shuffled).reshape(batch, *model.recurrent.shape)
 
-    def draw_matrices(key: jax.Array) -> jax.Array:
-        return jax.vmap(lambda k: jax.random.normal(k, (batch, width, width)))(layer_keys(key))
+    sequence_weights = weights_at(0) if permutations.shape[0] == 1 else None
+    advance = jax.vmap(model.advance)
+    step = jax.vmap(model.step)
 
-    if cadence == "sequence":
-        sequence_matrices = draw_matrices(jax.random.fold_in(key, 0))
-
-    def advance(
-        state: jax.Array, step: tuple[jax.Array, jax.Array]
-    ) -> tuple[jax.Array, jax.Array]:
-        inputs_t, key_t = step
-        if cadence == "sequence":
-            coefficients = sequence_matrices
-        elif model.substeps > 1:
-            # Hold the fresh matrix through the input interval in either integrator.
-            coefficients = draw_matrices(key_t)
+    def record(state, interval):
+        inputs_t, index = interval
+        if sequence_weights is not None:
+            next_state = advance(state, inputs_t, sequence_weights)
         else:
-            coefficients = None
+            def substep(offset, current):
+                weights = weights_at(index * model.substeps + offset)
+                return step(current, inputs_t, weights)
 
-        def substep(_, current):
-            rates = jnp.tanh(current).reshape(batch, depth, width)
-            if coefficients is None:
-                # A fresh Gaussian matrix applied once to fixed rates has this
-                # exact conditional distribution.
-                drive = jax.vmap(lambda k: jax.random.normal(k, (batch, width)))(
-                    layer_keys(key_t)
-                ).swapaxes(0, 1)
-                drive *= jnp.linalg.norm(rates, axis=-1, keepdims=True)
+            if model.substeps == 1:
+                next_state = substep(0, state)
             else:
-                drive = dot("l b n h, b l h -> b l n", coefficients, rates)
-            noise = scales[:, None] * dot("b l h, l n h -> b l n", drive, projectors)
-            return model.step(current, inputs_t, recurrent, noise.reshape(current.shape))
-
-        if model.substeps == 1:
-            next_state = substep(0, state)
-        else:
-            next_state = jax.lax.fori_loop(0, model.substeps, substep, state)
+                next_state = jax.lax.fori_loop(0, model.substeps, substep, state)
         return next_state, next_state
 
     final, states = jax.lax.scan(
-        advance, initial, (inputs.swapaxes(0, 1), jax.random.split(key, steps))
+        record, model.initial_state(inputs), (inputs.swapaxes(0, 1), jnp.arange(steps))
     )
     return model.readout_state(final), states.swapaxes(0, 1)
 
@@ -144,7 +126,6 @@ def analyze(
     samples: int,
     repeats: int,
     ranks: list[int],
-    amplitudes: list[float],
 ) -> None:
     model, _, metadata = load_checkpoint(checkpoint)
     task: Task = metadata["task"]
@@ -198,10 +179,8 @@ def analyze(
         intervention: str,
         residual_energy: float,
         scope: str = "all",
-        cadence: str = "none",
-        scale: float = 0,
         repeat: int = 0,
-    ) -> float:
+    ) -> None:
         outputs, states = (np.asarray(array) for array in rollout)
         layers = scopes[scope]
         observed = states.reshape(samples, steps, depth, width)[:, :, layers]
@@ -215,8 +194,6 @@ def analyze(
                 "method": method,
                 "rank": rank,
                 "intervention": intervention,
-                "cadence": cadence,
-                "scale": scale,
                 "repeat": repeat,
                 "residual_energy_fraction": (
                     residual_energy / trained_energy[scope] if trained_energy[scope] else 0.0
@@ -227,10 +204,8 @@ def analyze(
                 **metrics,
             }
         )
-        return metrics["quality"]
 
-    clean_quality = measure(baseline, "dense", width, "baseline", 0)
-    _, minimum_baseline, tolerance = QUALITY[task]
+    measure(baseline, "dense", width, "baseline", 0)
 
     def layer_bases(layer: int):
         weights = trained[layer]
@@ -241,70 +216,36 @@ def analyze(
 
     bases = [layer_bases(layer) for layer in range(depth)]
     ranks = sorted({0, width, *(rank for rank in ranks if rank <= width)})
-    shuffle_rng = np.random.default_rng(38013)
-    permutations = np.stack([
-        np.stack([shuffle_rng.permutation(width**2) for _ in range(depth)])
-        for _ in range(repeats)
-    ])
-    noise_keys = jax.random.split(jax.random.key(38012), repeats)
+    # Reuse the seeded permutations across methods, ranks, and layer scopes.
+    shuffle_cases: list[tuple[str, int, str, float, jax.Array, jax.Array]] = []
     for method in bases[0]:
-        selected_ranks: dict[str, int] = {}
         for rank in ranks:
             splits = [basis[method].split(rank) for basis in bases]
             for scope, layers in scopes.items():
                 structured = trained.copy()
+                residual = np.zeros_like(trained)
                 for layer in layers:
                     structured[layer] = splits[layer].structured
-                residual_energy = sum(
-                    float(np.sum(splits[layer].residual**2)) for layer in layers
-                )
+                    residual[layer] = splits[layer].residual
+                residual_energy = float(np.sum(residual**2))
+                retained = jnp.asarray(structured)
                 measure(
-                    deterministic_rollout(model, test_x, jnp.asarray(structured.reshape(model.recurrent.shape))),
+                    deterministic_rollout(model, test_x, retained.reshape(model.recurrent.shape)),
                     method, rank, "delete", residual_energy, scope,
                 )
-                if rank == width:
-                    continue
-                scores = []
-                for repeat, permutation in enumerate(permutations):
-                    shuffled = shuffled_recurrent(trained, splits, layers, permutation)
-                    rollout = deterministic_rollout(
-                        model, test_x, jnp.asarray(shuffled.reshape(model.recurrent.shape))
+                if rank < width:
+                    shuffle_cases.append(
+                        (method, rank, scope, residual_energy, retained, jnp.asarray(residual))
                     )
-                    scores.append(measure(
-                        rollout, method, rank, "shuffle", residual_energy, scope,
-                        "fixed", 1, repeat,
-                    ))
-                if clean_quality >= minimum_baseline and mean(scores) >= clean_quality - tolerance:
-                    selected_ranks.setdefault(scope, rank)
 
-        for scope, rank in selected_ranks.items():
-            layers = scopes[scope]
-            structured = trained.copy()
-            projectors = np.zeros_like(trained)
-            residual_norms = np.zeros(depth, dtype=trained.dtype)
-            for layer in layers:
-                split = bases[layer][method].split(rank)
-                structured[layer] = split.structured
-                residual_norms[layer] = np.linalg.norm(split.residual)
-                projectors[layer] = split.tail_basis @ split.tail_basis.T
-            retained = jnp.asarray(structured.reshape(model.recurrent.shape))
-            residual_energy = float(np.sum(residual_norms**2))
-            projector = jnp.asarray(projectors)
-            unit_sd = jnp.asarray(residual_norms / np.sqrt(width * (width - rank)), dtype=trained.dtype)
-            for cadence in ("sequence", "step"):
-                for repeat, noise_key in enumerate(noise_keys):
-                    for amplitude in amplitudes:
-                        noisy = stochastic_rollout(
-                            model, test_x, model.recurrent, projector, amplitude * unit_sd,
-                            noise_key, cadence,
-                        )
-                        measure(noisy, method, rank, "add", residual_energy, scope, cadence,
-                                amplitude, repeat)
-                    replacement = stochastic_rollout(
-                        model, test_x, retained, projector, unit_sd, noise_key, cadence,
-                    )
-                    measure(replacement, method, rank, "replace", residual_energy, scope,
-                            cadence, 1, repeat)
+    shuffle_keys = jax.random.split(jax.random.key(38013), repeats)
+    for repeat, key in enumerate(shuffle_keys):
+        permutations = residual_permutations(key, samples, depth, width, steps * model.substeps)
+        for intervention, draws in zip(SHUFFLES, (permutations[:1], permutations), strict=True):
+            for method, rank, scope, residual_energy, retained, discarded in shuffle_cases:
+                rollout = shuffled_rollout(model, test_x, retained, discarded, draws)
+                measure(rollout, method, rank, intervention, residual_energy, scope, repeat)
+        del draws, permutations
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="") as stream:
@@ -320,16 +261,12 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=128)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--ranks", default="1,2,4,8,16,32,64")
-    parser.add_argument("--noise", default="0,0.125,0.25,0.5,1")
     args = parser.parse_args()
     ranks = [int(item) for item in args.ranks.split(",")]
-    amplitudes = sorted({float(item) for item in args.noise.split(",")} - {0.0})
     if args.samples < 2 or args.repeats < 1 or min(ranks) < 0:
         parser.error("samples must be >=2, repeats >=1 and ranks nonnegative")
-    if any(not np.isfinite(level) or level < 0 for level in amplitudes):
-        parser.error("noise amplitudes must be finite and nonnegative")
     jax.config.update("jax_platforms", "cpu")
-    analyze(args.checkpoint, args.output, args.samples, args.repeats, ranks, amplitudes)
+    analyze(args.checkpoint, args.output, args.samples, args.repeats, ranks)
 
 
 if __name__ == "__main__":

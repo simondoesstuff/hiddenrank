@@ -85,11 +85,10 @@ rule analyze:
         samples=settings["samples"],
         repeats=settings["repeats"],
         ranks=lambda wc: ",".join(str(rank) for rank in settings["ranks"] if rank < int(wc.width)) or "0",
-        noise=",".join(map(str, settings["noise"])),
     shell:
         "uv run --no-sync --no-cache python -m src.experiments.analyze "
         "--checkpoint {input.checkpoint:q} --samples {params.samples} --repeats {params.repeats} "
-        "--ranks {params.ranks:q} --noise {params.noise:q} --output {output:q} > {log:q} 2>&1"
+        "--ranks {params.ranks:q} --output {output:q} > {log:q} 2>&1"
 
 
 rule summarize:

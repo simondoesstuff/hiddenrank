@@ -35,7 +35,7 @@ qualified seeds for each `k`, with a rank-equals-`k` reference and qualification
 counts. See the [run commands](../README.md#trained-recurrent-networks) and
 [configuration](../config/emergence.yaml).
 
-## Rank and perturbations
+## Effective rank
 
 Project each recurrent matrix onto retained output directions `Q`, giving
 `S = Q(QᵀW)` and residual `R = W − S`. Fit each layer using the dense model.
@@ -46,24 +46,28 @@ Apply the same retained rank per targeted layer for joint interventions.
 | SVD | Leading left singular vectors of `W` |
 | PCA | Leading directions of the uncentered second moment of the recurrent drive on clean calibration trajectories |
 
-- **Delete** keeps `S`. **Shuffle** uses `S + shuffle(R)`, independently
-  permuting entries within each targeted layer and holding them fixed during the
-  rollout. Average shuffle repeats before testing the quality threshold.
-- **Effective rank** is the smallest tested rank within 2 accuracy points or
-  0.05 R² of the dense baseline. Dense baselines qualify at 95% exact-vector
-  accuracy or 0.80 R². Full width is the fallback when no lower rank passes.
-- **Gaussian noise** is drawn in the discarded output subspace at the
-  shuffle-selected rank, independently per sequence or per input interval.
-  Hold each draw across the Euler updates within the interval. Add it
-  to `W` at the configured fractions of residual RMS, or replace `R` with
-  noise at matched RMS. These tests require a qualified baseline and a
-  shuffle-selected rank below full width.
+| Intervention | Recurrent weights during the rollout |
+| --- | --- |
+| Truncation | Keep only `S`. |
+| Per-sequence shuffle | Use `S + shuffle(R)` with one permutation per sequence. |
+| Per-step shuffle | Use `S + shuffle(R)` with a fresh permutation at each recurrent update, including each Euler substep. |
+
+Each shuffle permutes entries independently within each targeted layer and
+preserves the exact distribution of residual values. Comparing the shuffle
+ranks tests whether keeping the same residual wiring across updates helps
+the task.
+
+For each of the six combinations, effective rank is the smallest tested rank
+within 2 accuracy points or 0.05 R² of the dense baseline. Average shuffle
+repeats before applying the threshold. Dense baselines qualify at 95%
+exact-vector accuracy or 0.80 R². Full width is the fallback when no lower rank
+passes.
 
 The CSVs record the step size, centered state PCA rank at 95% explained
-variance, discarded weight energy, trajectory drift, and deletion storage cost
+variance, discarded weight energy, trajectory drift, and truncation storage cost
 (`2Nr` values per factored matrix and `N²` per dense matrix). Both integrations
 sample trajectories at the same input boundaries. The depth plot compares
-joint and isolated PCA interventions.
+effective ranks for joint and isolated interventions.
 
 ## Step-size comparison
 

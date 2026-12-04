@@ -39,8 +39,9 @@ four updates and default to `data/emergence/<preset>-euler/`.
 
 [Experiment design and metrics](docs/emergence.md). [Presets](config/emergence.yaml).
 Each run produces model checkpoints, perturbation CSVs, logs, and a rank-scaling
-summary and plot under `data/emergence/<run>/`. Depth runs compare isolated
-recurrent-layer interventions with joint interventions at the same rank per layer.
+summary and plot under `data/emergence/<run>/`. The summary reports SVD and PCA
+effective ranks for truncation, per-sequence shuffling, and per-step shuffling.
+Depth runs compare isolated and joint interventions at the same rank per layer.
 
 Use `--config preset=pilot run=pilot-custom` to give a new training
 configuration its own output directory. Cases include a `k-<k>` directory.
