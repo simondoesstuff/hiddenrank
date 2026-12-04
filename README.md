@@ -28,7 +28,7 @@ Run from the repository root with Snakemake on `PATH` (`nix develop` provides it
 ```sh
 uv sync
 snakemake --cores 2                       # smoke test
-snakemake --cores 2 --config preset=pilot  # both tasks, three widths, six seeds
+snakemake --cores 2 --config preset=pilot  # both tasks, five widths, six seeds
 snakemake --cores 4 --config preset=depth  # depths 1, 2, and 4 at width 64, six seeds
 snakemake --cores 4 --config preset=bits   # flip-flop with 1, 2, 4, and 8 bits, six seeds
 ```

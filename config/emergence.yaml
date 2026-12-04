@@ -21,7 +21,7 @@ presets:
     repeats: 1
     ranks: [2, 4, 8]
   pilot:
-    widths: [32, 64, 128]
+    widths: [32, 48, 64, 96, 128]
     seeds: [0, 1, 2, 3, 4, 5]
     updates: {flipflop: 3500, inner_product: 1500}
     batch_size: 64
